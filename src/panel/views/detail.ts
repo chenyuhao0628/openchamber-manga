@@ -9,6 +9,12 @@ import type {
 } from '../../shared/types.ts';
 import type { MangaClient } from '../client.ts';
 import { t } from '../i18n.ts';
+import {
+  applyLoadedCoverWithPrivacy,
+  coverPrivacyClass,
+  maskDisplayTitle,
+  shouldSkipCoverFetch,
+} from '../privacy.ts';
 
 type Disposable = { dispose: () => void };
 
@@ -99,6 +105,8 @@ export class DetailView {
     this.root.replaceChildren();
 
     const { book, chapters, progress, bookPrefs } = this.detail;
+    const maskTitles = this.globalPrefs.privacyMode && this.globalPrefs.privacyMaskTitle;
+    const displayTitle = maskDisplayTitle(book.title, maskTitles);
     const shell = el('div', 'manga-view manga-detail');
     this.root.appendChild(shell);
 
@@ -113,7 +121,7 @@ export class DetailView {
     });
     this.disposables.push(backBtn);
     top.appendChild(backWrap);
-    top.appendChild(el('h1', 'manga-h1 manga-ellipsis', book.title));
+    top.appendChild(el('h1', 'manga-h1 manga-ellipsis', displayTitle));
     shell.appendChild(top);
 
     const body = el('div', 'manga-scroll-body');
@@ -121,25 +129,38 @@ export class DetailView {
 
     // Hero block
     const hero = el('section', 'manga-detail-hero');
-    const coverWrap = el('div', 'manga-detail-cover');
-    coverWrap.appendChild(el('span', 'manga-cover-fallback', book.title.slice(0, 2)));
-    if (book.hasCover) {
+    const coverWrap = el('div', `manga-detail-cover${coverPrivacyClass(this.globalPrefs)}`);
+    coverWrap.appendChild(
+      el(
+        'span',
+        'manga-cover-fallback',
+        this.globalPrefs.privacyMode && this.globalPrefs.privacyStyle === 'solid'
+          ? '🔒'
+          : displayTitle.slice(0, 2),
+      ),
+    );
+    if (book.hasCover && !shouldSkipCoverFetch(this.globalPrefs)) {
       const img = el('img', 'manga-cover-img');
-      img.alt = book.title;
+      img.alt = displayTitle;
       coverWrap.appendChild(img);
       void this.client
         .loadCover(book.id, book.coverSignature, 360)
         .then((asset) => {
           if (this.disposed || !img.isConnected) return;
-          img.src = asset.url;
-          img.classList.add('is-loaded');
+          applyLoadedCoverWithPrivacy(
+            img,
+            asset.url,
+            this.globalPrefs.privacyMode,
+            this.globalPrefs.privacyStyle,
+            () => !this.disposed,
+          );
         })
         .catch(() => undefined);
     }
     hero.appendChild(coverWrap);
 
     const info = el('div', 'manga-detail-info');
-    info.appendChild(el('h2', 'manga-detail-title', book.title));
+    info.appendChild(el('h2', 'manga-detail-title', displayTitle));
     info.appendChild(
       el(
         'div',

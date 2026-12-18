@@ -3995,7 +3995,10 @@ var DEFAULT_GLOBAL_PREFERENCES = {
   defaultFit: "width",
   stripMaxWidthPct: 86,
   darkCanvas: true,
-  preloadCount: 2
+  preloadCount: 2,
+  privacyMode: false,
+  privacyStyle: "mosaic",
+  privacyMaskTitle: false
 };
 var QUALITY_MAX_WIDTH = {
   saver: 1080,
@@ -5913,7 +5916,10 @@ var MangaStore = class {
       defaultFit: patch.defaultFit ?? current.defaultFit,
       stripMaxWidthPct: patch.stripMaxWidthPct !== void 0 ? Math.max(50, Math.min(100, Math.round(patch.stripMaxWidthPct))) : current.stripMaxWidthPct,
       darkCanvas: patch.darkCanvas ?? current.darkCanvas,
-      preloadCount: patch.preloadCount !== void 0 ? Math.max(0, Math.min(6, Math.round(patch.preloadCount))) : current.preloadCount
+      preloadCount: patch.preloadCount !== void 0 ? Math.max(0, Math.min(6, Math.round(patch.preloadCount))) : current.preloadCount,
+      privacyMode: patch.privacyMode ?? current.privacyMode,
+      privacyStyle: patch.privacyStyle ?? current.privacyStyle,
+      privacyMaskTitle: patch.privacyMaskTitle ?? current.privacyMaskTitle
     };
     await atomicWriteJson(this.preferencesPath, {
       version: 1,
@@ -5977,13 +5983,14 @@ var MangaStore = class {
 };
 
 // src/service/server.ts
-var SERVICE_VERSION = "0.3.0";
+var SERVICE_VERSION = "0.4.0";
 var MAX_JSON_BODY_BYTES = 64 * 1024;
 var VALID_QUALITIES = /* @__PURE__ */ new Set(["saver", "balanced", "original"]);
 var VALID_MODES = /* @__PURE__ */ new Set(["strip", "paged"]);
 var VALID_DIRECTIONS = /* @__PURE__ */ new Set(["rtl", "ltr"]);
 var VALID_FITS = /* @__PURE__ */ new Set(["width", "height", "contain"]);
 var VALID_CACHE_SCOPES = /* @__PURE__ */ new Set(["all", "thumbs", "pages", "cbr"]);
+var VALID_PRIVACY_STYLES = /* @__PURE__ */ new Set(["mosaic", "blur", "solid"]);
 function sendJson(res, status, payload) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -6597,6 +6604,24 @@ function createMangaService(options) {
         const num = Number(body.preloadCount);
         if (!Number.isFinite(num)) throw new MangaError("INVALID_REQUEST", 400, "preloadCount \u65E0\u6548");
         patch.preloadCount = num;
+      }
+      if (body.privacyMode !== void 0) {
+        if (typeof body.privacyMode !== "boolean") {
+          throw new MangaError("INVALID_REQUEST", 400, "privacyMode \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        patch.privacyMode = body.privacyMode;
+      }
+      if (body.privacyStyle !== void 0) {
+        if (!VALID_PRIVACY_STYLES.has(body.privacyStyle)) {
+          throw new MangaError("INVALID_REQUEST", 400, "privacyStyle \u5FC5\u987B\u662F mosaic / blur / solid");
+        }
+        patch.privacyStyle = body.privacyStyle;
+      }
+      if (body.privacyMaskTitle !== void 0) {
+        if (typeof body.privacyMaskTitle !== "boolean") {
+          throw new MangaError("INVALID_REQUEST", 400, "privacyMaskTitle \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        patch.privacyMaskTitle = body.privacyMaskTitle;
       }
       const preferences = await serializeWrite(() => store.updatePreferences(patch));
       sendJson(res, 200, { preferences });

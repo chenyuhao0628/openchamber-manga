@@ -6,6 +6,7 @@ export type ReadingDirection = 'rtl' | 'ltr';
 export type FitMode = 'width' | 'height' | 'contain';
 export type QualityPreset = 'saver' | 'balanced' | 'original';
 export type CacheScope = 'all' | 'thumbs' | 'pages' | 'cbr';
+export type PrivacyStyle = 'mosaic' | 'blur' | 'solid';
 
 export interface LibraryRoot {
   id: string;
@@ -125,6 +126,9 @@ export interface GlobalPreferences {
   stripMaxWidthPct: number;
   darkCanvas: boolean;
   preloadCount: number;
+  privacyMode: boolean;
+  privacyStyle: PrivacyStyle;
+  privacyMaskTitle: boolean;
 }
 
 export interface ServiceCapabilities {
@@ -226,6 +230,9 @@ export const DEFAULT_GLOBAL_PREFERENCES: GlobalPreferences = {
   stripMaxWidthPct: 86,
   darkCanvas: true,
   preloadCount: 2,
+  privacyMode: false,
+  privacyStyle: 'mosaic',
+  privacyMaskTitle: false,
 };
 
 export const QUALITY_MAX_WIDTH: Record<QualityPreset, number | null> = {

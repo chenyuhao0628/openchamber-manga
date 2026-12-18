@@ -14,6 +14,7 @@ import type {
 } from '../../shared/types.ts';
 import { ClientApiError, type LoadedImageAsset, type MangaClient } from '../client.ts';
 import { t } from '../i18n.ts';
+import { maskDisplayTitle } from '../privacy.ts';
 import {
   buildSpreadGroups,
   computeVirtualWindow,
@@ -85,6 +86,8 @@ export class ComicReader {
   private hudVisible = true;
   private activeDrawer: 'none' | 'chapters' | 'settings' = 'none';
   private zoomed = false;
+  private curtainActive = false;
+  private curtainEl: HTMLElement | null = null;
   private lastTransferBadge = '';
   private remoteSyncNotice: { chapterId: string; chapterTitle: string; pageIndex: number } | null = null;
 
@@ -265,14 +268,26 @@ export class ComicReader {
     });
     topBar.appendChild(backBtn);
 
+    const maskTitles = this.globalPrefs.privacyMode && this.globalPrefs.privacyMaskTitle;
     const titleGroup = el('div', 'manga-reader-titles');
-    titleGroup.appendChild(el('div', 'manga-reader-book', this.payload.bookTitle));
+    titleGroup.appendChild(
+      el('div', 'manga-reader-book', maskDisplayTitle(this.payload.bookTitle, maskTitles)),
+    );
     if (this.payload.chapter.title !== this.payload.bookTitle) {
-      titleGroup.appendChild(el('div', 'manga-reader-chapter', this.payload.chapter.title));
+      titleGroup.appendChild(
+        el('div', 'manga-reader-chapter', maskDisplayTitle(this.payload.chapter.title, maskTitles)),
+      );
     }
     topBar.appendChild(titleGroup);
 
     const rightBtns = el('div', 'manga-hud-group');
+    const curtainBtn = el('button', 'manga-hud-btn', t('遮屏'));
+    curtainBtn.type = 'button';
+    curtainBtn.title = t('点击任意处或按 H 恢复阅读');
+    curtainBtn.addEventListener('click', () => {
+      this.setCurtainActive(true);
+    });
+    rightBtns.appendChild(curtainBtn);
     if (mode === 'paged') {
       const zoomBtn = el(
         'button',
@@ -389,6 +404,25 @@ export class ComicReader {
     this.drawerHostEl = drawerHost;
     shell.appendChild(drawerHost);
     this.renderDrawer();
+
+    // Boss-key temporary privacy curtain
+    const curtain = el('button', 'manga-privacy-curtain');
+    curtain.type = 'button';
+    curtain.hidden = !this.curtainActive;
+    curtain.appendChild(el('div', 'manga-privacy-curtain-title', `🔒 ${t('已开启临时遮屏')}`));
+    curtain.appendChild(el('div', 'ext-muted', t('点击任意处或按 H 恢复阅读')));
+    curtain.addEventListener('click', () => {
+      this.setCurtainActive(false);
+    });
+    this.curtainEl = curtain;
+    shell.appendChild(curtain);
+  }
+
+  private setCurtainActive(active: boolean): void {
+    this.curtainActive = active;
+    if (this.curtainEl) {
+      this.curtainEl.hidden = !active;
+    }
   }
 
   private formatPageCounter(): string {
@@ -943,6 +977,18 @@ export class ComicReader {
     if (event.isComposing || event.keyCode === 229) return;
     const target = event.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+      return;
+    }
+    if (event.key === 'h' || event.key === 'H') {
+      event.preventDefault();
+      this.setCurtainActive(!this.curtainActive);
+      return;
+    }
+    if (this.curtainActive) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.setCurtainActive(false);
+      }
       return;
     }
     const action = resolveKeyAction(event.key, this.effectiveDirection());

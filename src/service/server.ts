@@ -15,6 +15,7 @@ import type {
   FitMode,
   GlobalPreferences,
   LibraryRoot,
+  PrivacyStyle,
   ProgressUpdateInput,
   QualityPreset,
   ReadingDirection,
@@ -43,13 +44,14 @@ import {
   type ResolvedTools,
 } from '../core/tools.ts';
 
-export const SERVICE_VERSION = '0.3.0';
+export const SERVICE_VERSION = '0.4.0';
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const VALID_QUALITIES = new Set<QualityPreset>(['saver', 'balanced', 'original']);
 const VALID_MODES = new Set<ReadingMode>(['strip', 'paged']);
 const VALID_DIRECTIONS = new Set<ReadingDirection>(['rtl', 'ltr']);
 const VALID_FITS = new Set<FitMode>(['width', 'height', 'contain']);
 const VALID_CACHE_SCOPES = new Set<CacheScope>(['all', 'thumbs', 'pages', 'cbr']);
+const VALID_PRIVACY_STYLES = new Set<PrivacyStyle>(['mosaic', 'blur', 'solid']);
 
 export interface MangaServiceOptions {
   token: string;
@@ -759,6 +761,24 @@ export function createMangaService(options: MangaServiceOptions): MangaServiceIn
         const num = Number(body.preloadCount);
         if (!Number.isFinite(num)) throw new MangaError('INVALID_REQUEST', 400, 'preloadCount 无效');
         patch.preloadCount = num;
+      }
+      if (body.privacyMode !== undefined) {
+        if (typeof body.privacyMode !== 'boolean') {
+          throw new MangaError('INVALID_REQUEST', 400, 'privacyMode 必须是布尔值');
+        }
+        patch.privacyMode = body.privacyMode;
+      }
+      if (body.privacyStyle !== undefined) {
+        if (!VALID_PRIVACY_STYLES.has(body.privacyStyle as PrivacyStyle)) {
+          throw new MangaError('INVALID_REQUEST', 400, 'privacyStyle 必须是 mosaic / blur / solid');
+        }
+        patch.privacyStyle = body.privacyStyle as PrivacyStyle;
+      }
+      if (body.privacyMaskTitle !== undefined) {
+        if (typeof body.privacyMaskTitle !== 'boolean') {
+          throw new MangaError('INVALID_REQUEST', 400, 'privacyMaskTitle 必须是布尔值');
+        }
+        patch.privacyMaskTitle = body.privacyMaskTitle;
       }
       const preferences = await serializeWrite(() => store.updatePreferences(patch));
       sendJson(res, 200, { preferences });

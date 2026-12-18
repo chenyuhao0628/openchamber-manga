@@ -247,6 +247,17 @@ function boot(): void {
       onExcludeBook: async (book) => {
         await excludeBookFromShelf(book);
       },
+      onUpdateGlobalPrefs: async (patch: Partial<GlobalPreferences>) => {
+        try {
+          const res = await client.updatePreferences(patch);
+          if (bootstrapData) {
+            bootstrapData = { ...bootstrapData, preferences: res.preferences };
+            libraryView?.updateData(bootstrapData);
+          }
+        } catch (err) {
+          toast('error', err instanceof Error ? err.message : t('未知错误'));
+        }
+      },
       onRefresh: async () => {
         try {
           const next = await client.rescan();

@@ -365,6 +365,30 @@
   opacity: 1;
 }
 
+.manga-cover-img.is-mosaic-bitmap {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.is-privacy-blur .manga-cover-img,
+.manga-cover-img.is-mosaic-fallback {
+  filter: blur(18px);
+  transform: scale(1.18);
+}
+
+.is-privacy-solid {
+  background: color-mix(in srgb, var(--oc-fg) 10%, var(--ext-bg));
+}
+
+.is-privacy-solid .manga-cover-fallback {
+  font-size: 20px;
+  opacity: 0.72;
+}
+
+.manga-privacy-style-slot {
+  max-width: 280px;
+}
+
 .manga-cover-badges {
   position: absolute;
   left: 6px;
@@ -1321,4 +1345,27 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--oc-fg);
+}
+
+/* Boss-key temporary privacy curtain inside reader */
+.manga-privacy-curtain {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  border: 0;
+  margin: 0;
+  padding: 24px;
+  background: var(--ext-bg);
+  color: var(--oc-fg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.manga-privacy-curtain-title {
+  font-size: 15px;
+  font-weight: 600;
 }

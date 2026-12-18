@@ -309,6 +309,9 @@ export class MangaStore {
         patch.preloadCount !== undefined
           ? Math.max(0, Math.min(6, Math.round(patch.preloadCount)))
           : current.preloadCount,
+      privacyMode: patch.privacyMode ?? current.privacyMode,
+      privacyStyle: patch.privacyStyle ?? current.privacyStyle,
+      privacyMaskTitle: patch.privacyMaskTitle ?? current.privacyMaskTitle,
     };
     await atomicWriteJson(this.preferencesPath, {
       version: 1,

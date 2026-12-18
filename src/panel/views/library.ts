@@ -4,6 +4,7 @@ import {
   mountEmpty,
   mountSearchField,
   mountSelect,
+  mountSwitch,
   mountTextField,
 } from '@openchamber/sdk/ui';
 import { formatBytes } from '../../shared/mime.ts';
@@ -12,10 +13,18 @@ import type {
   BootstrapPayload,
   BrowseDirPayload,
   ChapterFormat,
+  GlobalPreferences,
+  PrivacyStyle,
   RootPreviewPayload,
 } from '../../shared/types.ts';
 import type { MangaClient } from '../client.ts';
 import { t } from '../i18n.ts';
+import {
+  applyLoadedCoverWithPrivacy,
+  coverPrivacyClass,
+  maskDisplayTitle,
+  shouldSkipCoverFetch,
+} from '../privacy.ts';
 import {
   countBooksByFormat,
   filterAndSortBooks,
@@ -31,6 +40,7 @@ export interface LibraryViewCallbacks {
   onContinueBook: (book: BookSummary) => void;
   onToggleFavorite: (book: BookSummary) => void;
   onExcludeBook: (book: BookSummary) => Promise<void>;
+  onUpdateGlobalPrefs: (patch: Partial<GlobalPreferences>) => Promise<void>;
   onRefresh: () => Promise<void>;
   onBootstrapReplaced: (next: BootstrapPayload) => void;
   onToast: (kind: 'info' | 'success' | 'error', message: string) => void;
@@ -170,6 +180,19 @@ export class LibraryView {
     header.appendChild(titleWrap);
 
     const actions = el('div', 'manga-topbar-actions');
+    const privacyWrap = el('div');
+    const privacyOn = this.data.preferences.privacyMode;
+    const privacyBtn = mountButton(privacyWrap, {
+      label: privacyOn ? `🔒 ${t('防窥中')}` : t('隐私'),
+      size: 'sm',
+      variant: privacyOn ? 'default' : 'ghost',
+      onClick: () => {
+        void this.callbacks.onUpdateGlobalPrefs({ privacyMode: !privacyOn });
+      },
+    });
+    this.disposables.push(privacyBtn);
+    actions.appendChild(privacyWrap);
+
     const refreshWrap = el('div');
     const refreshBtn = mountButton(refreshWrap, {
       label: this.refreshing ? t('刷新中…') : t('刷新'),
@@ -429,8 +452,13 @@ export class LibraryView {
             .loadCover(bookId, sig, 360)
             .then((asset) => {
               if (this.disposed || !img.isConnected) return;
-              img.src = asset.url;
-              img.classList.add('is-loaded');
+              applyLoadedCoverWithPrivacy(
+                img,
+                asset.url,
+                this.data.preferences.privacyMode,
+                this.data.preferences.privacyStyle,
+                () => !this.disposed,
+              );
             })
             .catch(() => {
               img.dataset.loaded = 'err';
@@ -442,13 +470,24 @@ export class LibraryView {
     return this.coverObserver;
   }
 
+  private displayBookTitle(title: string): string {
+    const prefs = this.data.preferences;
+    return maskDisplayTitle(title, prefs.privacyMode && prefs.privacyMaskTitle);
+  }
+
   private attachLazyCover(book: BookSummary, className: string): HTMLElement {
-    const wrap = el('div', className);
-    const placeholder = el('span', 'manga-cover-fallback', book.title.slice(0, 2));
+    const prefs = this.data.preferences;
+    const wrap = el('div', `${className}${coverPrivacyClass(prefs)}`);
+    const displayTitle = this.displayBookTitle(book.title);
+    const placeholderText =
+      prefs.privacyMode && prefs.privacyStyle === 'solid'
+        ? '🔒'
+        : displayTitle.slice(0, 2);
+    const placeholder = el('span', 'manga-cover-fallback', placeholderText);
     wrap.appendChild(placeholder);
-    if (book.hasCover) {
+    if (book.hasCover && !shouldSkipCoverFetch(prefs)) {
       const img = el('img', 'manga-cover-img');
-      img.alt = book.title;
+      img.alt = displayTitle;
       img.decoding = 'async';
       img.dataset.bookId = book.id;
       img.dataset.coverSig = book.coverSignature;
@@ -466,11 +505,11 @@ export class LibraryView {
     card.appendChild(this.attachLazyCover(book, 'manga-recent-thumb'));
 
     const info = el('div', 'manga-recent-info');
-    info.appendChild(el('div', 'manga-card-title', book.title));
+    info.appendChild(el('div', 'manga-card-title', this.displayBookTitle(book.title)));
     const prog = book.progress;
     const subParts: string[] = [];
     if (prog?.chapterTitle && prog.chapterTitle !== book.title) {
-      subParts.push(prog.chapterTitle);
+      subParts.push(this.displayBookTitle(prog.chapterTitle));
     }
     if (prog?.position.kind === 'pages' && prog.position.totalPages > 0) {
       subParts.push(
@@ -561,7 +600,7 @@ export class LibraryView {
     openBtn.appendChild(coverBox);
 
     const meta = el('div', 'manga-book-meta');
-    meta.appendChild(el('div', 'manga-card-title', book.title));
+    meta.appendChild(el('div', 'manga-card-title', this.displayBookTitle(book.title)));
     const sub =
       book.chapterCount > 1
         ? t('{count} 话', { count: book.chapterCount })
@@ -860,6 +899,56 @@ export class LibraryView {
       rootsSec.appendChild(list);
     }
     body.appendChild(rootsSec);
+
+    // Privacy & Cover Masking section
+    const privacySec = el('section', 'manga-panel-card');
+    privacySec.appendChild(el('h2', 'manga-section-title', t('隐私与防窥设置')));
+    privacySec.appendChild(
+      el('p', 'ext-muted', t('开启后书架、继续阅读与详情封面均会自动打码，配置持久保存在本机。')),
+    );
+
+    const privacyToggleWrap = el('div');
+    const privacySwitch = mountSwitch(privacyToggleWrap, {
+      label: t('开启封面马赛克（防窥模式）'),
+      checked: this.data.preferences.privacyMode,
+      onChange: (checked) => {
+        privacySwitch.update({ checked });
+        void this.callbacks.onUpdateGlobalPrefs({ privacyMode: checked });
+      },
+    });
+    this.disposables.push(privacySwitch);
+    privacySec.appendChild(privacyToggleWrap);
+
+    const styleSlot = el('div', 'manga-privacy-style-slot');
+    const styleSelect = mountSelect(styleSlot, {
+      label: t('封面遮罩样式'),
+      value: this.data.preferences.privacyStyle,
+      options: [
+        { id: 'mosaic', label: t('真像素马赛克（推荐）') },
+        { id: 'blur', label: t('毛玻璃模糊') },
+        { id: 'solid', label: t('纯色隐藏（不加载封面）') },
+      ],
+      onChange: (val) => {
+        const next = val as PrivacyStyle;
+        styleSelect.update({ value: next });
+        void this.callbacks.onUpdateGlobalPrefs({ privacyStyle: next });
+      },
+    });
+    this.disposables.push(styleSelect);
+    privacySec.appendChild(styleSlot);
+
+    const titleMaskWrap = el('div');
+    const titleMaskSwitch = mountSwitch(titleMaskWrap, {
+      label: t('同时脱敏书名（仅保留首字）'),
+      checked: this.data.preferences.privacyMaskTitle,
+      onChange: (checked) => {
+        titleMaskSwitch.update({ checked });
+        void this.callbacks.onUpdateGlobalPrefs({ privacyMaskTitle: checked });
+      },
+    });
+    this.disposables.push(titleMaskSwitch);
+    privacySec.appendChild(titleMaskWrap);
+    body.appendChild(privacySec);
 
     // Capabilities & Cache section
     const capSec = el('section', 'manga-panel-card');

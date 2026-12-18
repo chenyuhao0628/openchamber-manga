@@ -330,6 +330,27 @@ test('bundled service/main.js end-to-end: auth, browse, roots, CBZ/CBR/PDF, Tail
     const pStale = (await saveStale.json()) as { accepted: boolean };
     assert.equal(pStale.accepted, false);
 
+    // 7b. Privacy preferences persistence & validation
+    const badPriv = await fetch(`${base}/api/preferences`, {
+      method: 'PATCH',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ privacyStyle: 'invalid' }),
+    });
+    assert.equal(badPriv.status, 400);
+
+    const privRes = await fetch(`${base}/api/preferences`, {
+      method: 'PATCH',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ privacyMode: true, privacyStyle: 'mosaic', privacyMaskTitle: true }),
+    });
+    assert.equal(privRes.status, 200);
+    const privBody = (await privRes.json()) as {
+      preferences: { privacyMode: boolean; privacyStyle: string; privacyMaskTitle: boolean };
+    };
+    assert.equal(privBody.preferences.privacyMode, true);
+    assert.equal(privBody.preferences.privacyStyle, 'mosaic');
+    assert.equal(privBody.preferences.privacyMaskTitle, true);
+
     // 8. Clear cache & remove root without deleting disk files
     const clearRes = await fetch(`${base}/api/cache/clear`, {
       method: 'POST',
