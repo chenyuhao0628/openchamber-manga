@@ -14,6 +14,7 @@ import type {
   ProgressUpdateInput,
   ProgressUpdateResult,
   QualityPreset,
+  RootPreviewPayload,
 } from '../shared/types.ts';
 
 export type QueuePriority = 0 | 1 | 2 | 3;
@@ -149,9 +150,44 @@ export class MangaClient {
     });
   }
 
-  addRoot(dirPath: string, label?: string): Promise<{ root: LibraryRoot; bootstrap: BootstrapPayload }> {
-    return this.requestJson('POST', '/api/roots', {
+  previewRoot(dirPath: string, label?: string): Promise<RootPreviewPayload> {
+    return this.requestJson('POST', '/api/roots/preview', {
       body: { path: dirPath, ...(label ? { label } : {}) },
+    });
+  }
+
+  getRootBooks(rootId: string): Promise<RootPreviewPayload> {
+    return this.requestJson('GET', '/api/roots/books', { query: { rootId } });
+  }
+
+  updateRootSelection(
+    rootId: string,
+    excludedRelativePaths: string[],
+  ): Promise<{ bootstrap: BootstrapPayload }> {
+    return this.requestJson('PUT', '/api/roots/selection', {
+      body: { rootId, excludedRelativePaths },
+    });
+  }
+
+  excludeBook(bookId: string): Promise<{ bootstrap: BootstrapPayload; excludedTitle: string }> {
+    return this.requestJson('POST', '/api/books/exclude', {
+      body: { bookId },
+    });
+  }
+
+  addRoot(
+    dirPath: string,
+    label?: string,
+    excludedRelativePaths?: string[],
+  ): Promise<{ root: LibraryRoot; bootstrap: BootstrapPayload }> {
+    return this.requestJson('POST', '/api/roots', {
+      body: {
+        path: dirPath,
+        ...(label ? { label } : {}),
+        ...(excludedRelativePaths && excludedRelativePaths.length > 0
+          ? { excludedRelativePaths }
+          : {}),
+      },
     });
   }
 

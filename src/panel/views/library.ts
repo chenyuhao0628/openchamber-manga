@@ -12,6 +12,7 @@ import type {
   BootstrapPayload,
   BrowseDirPayload,
   ChapterFormat,
+  RootPreviewPayload,
 } from '../../shared/types.ts';
 import type { MangaClient } from '../client.ts';
 import { t } from '../i18n.ts';
@@ -29,6 +30,7 @@ export interface LibraryViewCallbacks {
   onOpenBook: (book: BookSummary) => void;
   onContinueBook: (book: BookSummary) => void;
   onToggleFavorite: (book: BookSummary) => void;
+  onExcludeBook: (book: BookSummary) => Promise<void>;
   onRefresh: () => Promise<void>;
   onBootstrapReplaced: (next: BootstrapPayload) => void;
   onToast: (kind: 'info' | 'success' | 'error', message: string) => void;
@@ -70,6 +72,10 @@ export class LibraryView {
   private pathDraft = '';
   private labelDraft = '';
   private addingRoot = false;
+  private previewLoading = false;
+  private previewState: RootPreviewPayload | null = null;
+  private previewSelected = new Set<string>();
+  private confirmingExcludeBookId: string | null = null;
   private confirmingRemoveId: string | null = null;
   private clearingCache = false;
   private browserState: BrowseDirPayload | null = null;
@@ -266,7 +272,10 @@ export class LibraryView {
     }
     controls.appendChild(fmtRow);
 
-    // Subdirectory lookup selector (searchable across nested folders)
+    // Unified aligned filter row: Subdirectory + Favorites (left) · Sort (flush right)
+    const filterRow = el('div', 'manga-filter-row');
+    const filterLeft = el('div', 'manga-filter-left');
+
     if (this.data.subdirectories && this.data.subdirectories.length > 0) {
       const subSlot = el('div', 'manga-subdir-slot');
       const multipleRoots = this.data.roots.length > 1;
@@ -300,11 +309,10 @@ export class LibraryView {
         },
       });
       this.disposables.push(subSelect);
-      controls.appendChild(subSlot);
+      filterLeft.appendChild(subSlot);
     }
 
-    const filterRow = el('div', 'manga-filter-row');
-    const favWrap = el('div');
+    const favWrap = el('div', 'manga-fav-filter-slot');
     const favBtn = mountButton(favWrap, {
       label: this.favoritesOnly ? `★ ${t('收藏')}` : t('全部'),
       size: 'sm',
@@ -315,7 +323,8 @@ export class LibraryView {
       },
     });
     this.disposables.push(favBtn);
-    filterRow.appendChild(favWrap);
+    filterLeft.appendChild(favWrap);
+    filterRow.appendChild(filterLeft);
 
     const sortSlot = el('div', 'manga-sort-slot');
     const sortSelect = mountSelect(sortSlot, {
@@ -571,6 +580,7 @@ export class LibraryView {
     openBtn.appendChild(meta);
     card.appendChild(openBtn);
 
+    const cardTools = el('div', 'manga-card-corner-tools');
     const favBtn = el('button', `manga-fav-btn${book.favorite ? ' is-fav' : ''}`, book.favorite ? '★' : '☆');
     favBtn.type = 'button';
     favBtn.setAttribute('aria-label', t('收藏'));
@@ -578,7 +588,44 @@ export class LibraryView {
       event.stopPropagation();
       this.callbacks.onToggleFavorite(book);
     });
-    card.appendChild(favBtn);
+    cardTools.appendChild(favBtn);
+
+    const removeBtn = el('button', 'manga-remove-card-btn', '×');
+    removeBtn.type = 'button';
+    removeBtn.setAttribute('aria-label', t('移出书架'));
+    removeBtn.title = t('移出书架');
+    removeBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.confirmingExcludeBookId =
+        this.confirmingExcludeBookId === book.id ? null : book.id;
+      this.render();
+    });
+    cardTools.appendChild(removeBtn);
+    card.appendChild(cardTools);
+
+    if (this.confirmingExcludeBookId === book.id) {
+      const confirmBar = el('div', 'manga-card-confirm');
+      confirmBar.appendChild(el('span', 'manga-card-confirm-label', t('移出书架？')));
+      const btnRow = el('div', 'manga-card-confirm-btns');
+      const okBtn = el('button', 'manga-mini-btn is-danger', t('确认移出'));
+      okBtn.type = 'button';
+      okBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.confirmingExcludeBookId = null;
+        void this.callbacks.onExcludeBook(book);
+      });
+      const cancelBtn = el('button', 'manga-mini-btn', t('取消'));
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.confirmingExcludeBookId = null;
+        this.render();
+      });
+      btnRow.appendChild(okBtn);
+      btnRow.appendChild(cancelBtn);
+      confirmBar.appendChild(btnRow);
+      card.appendChild(confirmBar);
+    }
 
     return card;
   }
@@ -667,11 +714,24 @@ export class LibraryView {
     addSec.appendChild(labelWrap);
 
     const addActions = el('div', 'ext-actions');
+    const scanPickWrap = el('div');
+    const scanPickBtn = mountButton(scanPickWrap, {
+      label: this.previewLoading ? t('扫描中…') : t('扫描并选书'),
+      size: 'sm',
+      disabled: this.previewLoading || this.addingRoot,
+      onClick: () => {
+        void this.handlePreviewRoot();
+      },
+    });
+    this.disposables.push(scanPickBtn);
+    addActions.appendChild(scanPickWrap);
+
     const submitWrap = el('div');
     const submitBtn = mountButton(submitWrap, {
-      label: this.addingRoot ? t('添加中…') : t('添加'),
+      label: this.addingRoot ? t('添加中…') : t('直接全部添加'),
       size: 'sm',
-      disabled: this.addingRoot,
+      variant: 'outline',
+      disabled: this.addingRoot || this.previewLoading,
       onClick: () => {
         void this.handleAddRoot();
       },
@@ -698,6 +758,11 @@ export class LibraryView {
       addSec.appendChild(this.renderFolderBrowser());
     }
 
+    // Inline scan-then-check book picker (for adding new root or editing existing root)
+    if (this.previewState) {
+      addSec.appendChild(this.renderBookPicker(this.previewState));
+    }
+
     body.appendChild(addSec);
 
     // Configured roots list
@@ -720,14 +785,19 @@ export class LibraryView {
       for (const root of this.data.roots) {
         const rootBooks = this.data.books.filter((b) => b.rootId === root.id);
         const rootPdfs = rootBooks.filter((b) => b.formats.includes('pdf')).length;
-        const countLabel =
+        const hiddenCount = this.data.excludedCounts?.[root.id] ?? 0;
+        const statParts: string[] = [
           rootPdfs > 0
             ? t('{books} 本 · {pdfs} PDF', { books: rootBooks.length, pdfs: rootPdfs })
-            : t('{books} 本', { books: rootBooks.length });
+            : t('{books} 本', { books: rootBooks.length }),
+        ];
+        if (hiddenCount > 0) {
+          statParts.push(t('已隐藏 {count} 本', { count: hiddenCount }));
+        }
 
         const row = el('div', 'manga-root-row');
         const info = el('div', 'manga-root-info');
-        info.appendChild(el('div', 'manga-root-label', `${root.label} (${countLabel})`));
+        info.appendChild(el('div', 'manga-root-label', `${root.label} (${statParts.join(' · ')})`));
         info.appendChild(el('div', 'manga-root-path', root.path));
         row.appendChild(info);
 
@@ -758,6 +828,19 @@ export class LibraryView {
           this.disposables.push(cancelBtn);
           rowActions.appendChild(cancelWrap);
         } else {
+          const manageWrap = el('div');
+          const manageBtn = mountButton(manageWrap, {
+            label: t('勾选书目'),
+            size: 'xs',
+            variant: 'outline',
+            disabled: this.previewLoading,
+            onClick: () => {
+              void this.handleManageRootBooks(root.id);
+            },
+          });
+          this.disposables.push(manageBtn);
+          rowActions.appendChild(manageWrap);
+
           const rmWrap = el('div');
           const rmBtn = mountButton(rmWrap, {
             label: t('移除'),
@@ -876,11 +959,28 @@ export class LibraryView {
         bar.appendChild(upWrap);
       }
 
+      const scanHereWrap = el('div');
+      const scanHereBtn = mountButton(scanHereWrap, {
+        label: this.previewLoading ? t('扫描中…') : t('选定并扫描选书'),
+        size: 'xs',
+        disabled: this.previewLoading || this.addingRoot,
+        onClick: () => {
+          if (!this.browserState || this.previewLoading) return;
+          const chosen = this.browserState.currentPath;
+          this.pathDraft = chosen;
+          this.browserState = null;
+          void this.handlePreviewRoot(chosen);
+        },
+      });
+      this.disposables.push(scanHereBtn);
+      bar.appendChild(scanHereWrap);
+
       const pickAndAddWrap = el('div');
       const pickAndAddBtn = mountButton(pickAndAddWrap, {
         label: this.addingRoot ? t('添加中…') : t('选定并添加'),
         size: 'xs',
-        disabled: this.addingRoot,
+        variant: 'outline',
+        disabled: this.addingRoot || this.previewLoading,
         onClick: () => {
           if (!this.browserState || this.addingRoot) return;
           void this.handleAddRoot(this.browserState.currentPath);
@@ -893,7 +993,7 @@ export class LibraryView {
       const fillBtn = mountButton(fillWrap, {
         label: t('仅填入路径'),
         size: 'xs',
-        variant: 'outline',
+        variant: 'ghost',
         onClick: () => {
           if (!this.browserState) return;
           this.pathDraft = this.browserState.currentPath;
@@ -935,6 +1035,235 @@ export class LibraryView {
     }
 
     return box;
+  }
+
+  private renderBookPicker(preview: RootPreviewPayload): HTMLElement {
+    const box = el('div', 'manga-picker-box');
+    const head = el('div', 'manga-browser-head');
+    head.appendChild(
+      el(
+        'strong',
+        '',
+        preview.rootId
+          ? t('管理书目：勾选保留在书架上的书籍')
+          : t('扫描结果：勾选要加入书架的书籍'),
+      ),
+    );
+    const closeBtn = el('button', 'manga-inline-link', t('关闭'));
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      this.previewState = null;
+      this.previewSelected.clear();
+      this.render();
+    });
+    head.appendChild(closeBtn);
+    box.appendChild(head);
+
+    box.appendChild(el('div', 'manga-browser-path', `${preview.label} · ${preview.path}`));
+
+    if (preview.books.length === 0) {
+      box.appendChild(el('p', 'ext-muted', t('该目录下未扫描到可阅读的漫画文件')));
+      return box;
+    }
+
+    // Quick selection pills
+    const quickBar = el('div', 'manga-picker-quick');
+    const makeQuick = (label: string, fn: () => void) => {
+      const btn = el('button', 'manga-fmt-chip', label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        fn();
+        this.render();
+      });
+      quickBar.appendChild(btn);
+    };
+    makeQuick(t('全选'), () => {
+      this.previewSelected = new Set(preview.books.map((b) => b.relativePath));
+    });
+    makeQuick(t('仅选 PDF'), () => {
+      this.previewSelected = new Set(
+        preview.books.filter((b) => b.formats.includes('pdf')).map((b) => b.relativePath),
+      );
+    });
+    makeQuick(t('仅选 PDF/压缩包'), () => {
+      this.previewSelected = new Set(
+        preview.books
+          .filter((b) => b.formats.some((f) => f === 'pdf' || f === 'cbz' || f === 'cbr'))
+          .map((b) => b.relativePath),
+      );
+    });
+    makeQuick(t('全不选'), () => {
+      this.previewSelected.clear();
+    });
+    box.appendChild(quickBar);
+
+    // Checklist rows
+    const list = el('div', 'manga-picker-list');
+    for (const book of preview.books) {
+      const checked = this.previewSelected.has(book.relativePath);
+      const row = el('label', `manga-picker-row${checked ? ' is-checked' : ''}`);
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'manga-picker-checkbox';
+      cb.checked = checked;
+      cb.addEventListener('change', () => {
+        if (cb.checked) this.previewSelected.add(book.relativePath);
+        else this.previewSelected.delete(book.relativePath);
+        this.render();
+      });
+      row.appendChild(cb);
+
+      const info = el('div', 'manga-picker-info');
+      info.appendChild(el('div', 'manga-picker-title', book.title));
+      const subParts = [
+        book.formats.map((f) => FORMAT_LABELS[f]).join('/'),
+        t('{count} 话', { count: book.chapterCount }),
+      ];
+      if (book.folderPath) subParts.push(`📁 ${book.folderPath}`);
+      info.appendChild(el('div', 'ext-muted manga-ellipsis', subParts.join(' · ')));
+      row.appendChild(info);
+      list.appendChild(row);
+    }
+    box.appendChild(list);
+
+    const footer = el('div', 'ext-actions manga-picker-footer');
+    const confirmWrap = el('div');
+    const selectedCount = this.previewSelected.size;
+    const totalCount = preview.books.length;
+    const confirmLabel = this.addingRoot
+      ? t('保存中…')
+      : preview.rootId
+        ? t('保存选择 ({selected}/{total})', { selected: selectedCount, total: totalCount })
+        : t('确认加入已选 ({selected}/{total})', { selected: selectedCount, total: totalCount });
+
+    const confirmBtn = mountButton(confirmWrap, {
+      label: confirmLabel,
+      size: 'sm',
+      disabled: this.addingRoot,
+      onClick: () => {
+        void this.handleCommitPreview();
+      },
+    });
+    this.disposables.push(confirmBtn);
+    footer.appendChild(confirmWrap);
+
+    const cancelWrap = el('div');
+    const cancelBtn = mountButton(cancelWrap, {
+      label: t('取消'),
+      size: 'sm',
+      variant: 'ghost',
+      onClick: () => {
+        this.previewState = null;
+        this.previewSelected.clear();
+        this.render();
+      },
+    });
+    this.disposables.push(cancelBtn);
+    footer.appendChild(cancelWrap);
+    box.appendChild(footer);
+
+    return box;
+  }
+
+  private async handlePreviewRoot(explicitPath?: string): Promise<void> {
+    const dirPath = (explicitPath ?? this.pathDraft).trim();
+    if (!dirPath) {
+      this.settingsError = t('目录路径（支持 ~/ 开头）');
+      this.render();
+      return;
+    }
+    this.previewLoading = true;
+    this.settingsError = null;
+    this.settingsNotice = null;
+    this.render();
+    try {
+      const existing = this.data.roots.find((r) => r.path === dirPath);
+      const preview = existing
+        ? await this.client.getRootBooks(existing.id)
+        : await this.client.previewRoot(dirPath, this.labelDraft.trim() || undefined);
+      this.previewState = preview;
+      this.previewSelected = new Set(
+        preview.books.filter((b) => b.included).map((b) => b.relativePath),
+      );
+    } catch (err) {
+      this.settingsError = err instanceof Error ? err.message : t('未知错误');
+    } finally {
+      this.previewLoading = false;
+      if (!this.disposed) this.render();
+    }
+  }
+
+  private async handleManageRootBooks(rootId: string): Promise<void> {
+    this.previewLoading = true;
+    this.settingsError = null;
+    this.settingsNotice = null;
+    this.render();
+    try {
+      const preview = await this.client.getRootBooks(rootId);
+      this.previewState = preview;
+      this.previewSelected = new Set(
+        preview.books.filter((b) => b.included).map((b) => b.relativePath),
+      );
+    } catch (err) {
+      this.settingsError = err instanceof Error ? err.message : t('未知错误');
+    } finally {
+      this.previewLoading = false;
+      if (!this.disposed) this.render();
+    }
+  }
+
+  private async handleCommitPreview(): Promise<void> {
+    const preview = this.previewState;
+    if (!preview) return;
+    const excludedRelativePaths = preview.books
+      .filter((b) => !this.previewSelected.has(b.relativePath))
+      .map((b) => b.relativePath);
+
+    this.addingRoot = true;
+    this.settingsError = null;
+    this.settingsNotice = null;
+    this.render();
+    try {
+      if (preview.rootId) {
+        const res = await this.client.updateRootSelection(preview.rootId, excludedRelativePaths);
+        this.data = res.bootstrap;
+        this.callbacks.onBootstrapReplaced(res.bootstrap);
+        const visibleBooks = res.bootstrap.books.filter((b) => b.rootId === preview.rootId);
+        const visiblePdfs = visibleBooks.filter((b) => b.formats.includes('pdf')).length;
+        const msg = t('已更新书目，当前显示 {books} 本（含 {pdfs} 本 PDF）', {
+          books: visibleBooks.length,
+          pdfs: visiblePdfs,
+        });
+        this.settingsNotice = msg;
+        this.callbacks.onToast('success', msg);
+      } else {
+        const res = await this.client.addRoot(
+          preview.path,
+          this.labelDraft.trim() || preview.label,
+          excludedRelativePaths,
+        );
+        this.pathDraft = '';
+        this.labelDraft = '';
+        this.data = res.bootstrap;
+        this.callbacks.onBootstrapReplaced(res.bootstrap);
+        const addedBooks = res.bootstrap.books.filter((b) => b.rootId === res.root.id);
+        const addedPdfs = addedBooks.filter((b) => b.formats.includes('pdf')).length;
+        const msg = t('已添加「{name}」，发现 {books} 本漫画（含 {pdfs} 本 PDF）', {
+          name: res.root.label,
+          books: addedBooks.length,
+          pdfs: addedPdfs,
+        });
+        this.settingsNotice = msg;
+        this.callbacks.onToast('success', msg);
+      }
+      this.previewState = null;
+      this.previewSelected.clear();
+    } catch (err) {
+      this.settingsError = err instanceof Error ? err.message : t('未知错误');
+    } finally {
+      this.addingRoot = false;
+      if (!this.disposed) this.render();
+    }
   }
 
   private async openDirectoryBrowser(targetPath?: string): Promise<void> {

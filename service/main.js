@@ -5632,13 +5632,50 @@ function buildSubdirectories(books) {
     return compareNatural(a.path, b.path);
   });
 }
+async function previewDirectoryBooks(canonicalPath, label, excludedRelativePaths = [], rootId) {
+  const tempRoot = {
+    id: rootId ?? "preview",
+    path: canonicalPath,
+    label,
+    addedAt: Date.now()
+  };
+  const partial = await scanSingleRoot(tempRoot);
+  const excludedSet = new Set(excludedRelativePaths);
+  const books = partial.books.sort((a, b) => compareNatural(a.relativePath, b.relativePath)).map((b) => ({
+    relativePath: b.relativePath,
+    title: b.title,
+    folderPath: b.folderPath,
+    formats: b.formats,
+    chapterCount: b.chapters.length,
+    chapterTitles: b.chapters.slice(0, 50).map((c) => c.title),
+    included: !excludedSet.has(b.relativePath)
+  }));
+  return {
+    ...rootId ? { rootId } : {},
+    path: canonicalPath,
+    label,
+    books,
+    unsupportedCount: partial.unsupportedCount,
+    warnings: partial.warnings
+  };
+}
 async function scanLibraryRoots(roots) {
   const books = [];
   const warnings = [];
+  const excludedCounts = {};
   let unsupportedCount = 0;
   for (const root of roots) {
     const partial = await scanSingleRoot(root);
-    books.push(...partial.books);
+    const excludedSet = new Set(root.excludedRelativePaths ?? []);
+    let hiddenCount = 0;
+    for (const book of partial.books) {
+      if (excludedSet.has(book.relativePath)) {
+        hiddenCount += 1;
+        continue;
+      }
+      books.push(book);
+    }
+    excludedCounts[root.id] = hiddenCount;
     warnings.push(...partial.warnings);
     unsupportedCount += partial.unsupportedCount;
   }
@@ -5656,6 +5693,7 @@ async function scanLibraryRoots(roots) {
     booksById,
     chaptersById,
     subdirectories: buildSubdirectories(books),
+    excludedCounts,
     warnings,
     unsupportedCount,
     scannedAt: Date.now()
@@ -5778,7 +5816,10 @@ var MangaStore = class {
       (item) => Boolean(
         item && typeof item.id === "string" && typeof item.path === "string" && typeof item.label === "string" && typeof item.addedAt === "number"
       )
-    );
+    ).map((item) => {
+      const excluded = Array.isArray(item.excludedRelativePaths) ? [...new Set(item.excludedRelativePaths.filter((p) => typeof p === "string" && p.length > 0))] : [];
+      return excluded.length > 0 ? { ...item, excludedRelativePaths: excluded } : { id: item.id, path: item.path, label: item.label, addedAt: item.addedAt };
+    });
   }
   async writeRoots(roots) {
     await atomicWriteJson(this.libraryPath, { version: 1, roots });
@@ -5936,7 +5977,7 @@ var MangaStore = class {
 };
 
 // src/service/server.ts
-var SERVICE_VERSION = "0.2.1";
+var SERVICE_VERSION = "0.3.0";
 var MAX_JSON_BODY_BYTES = 64 * 1024;
 var VALID_QUALITIES = /* @__PURE__ */ new Set(["saver", "balanced", "original"]);
 var VALID_MODES = /* @__PURE__ */ new Set(["strip", "paged"]);
@@ -6015,6 +6056,27 @@ function optionalString(obj, key, maxLen) {
   const value = obj[key].trim();
   if (value.length > maxLen) throw new MangaError("INVALID_REQUEST", 400, `\u53C2\u6570 ${key} \u8FC7\u957F`);
   return value || void 0;
+}
+function parseStringList(raw, key, maxItems = 2e3) {
+  if (raw === void 0) return [];
+  if (!Array.isArray(raw)) {
+    throw new MangaError("INVALID_REQUEST", 400, `${key} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4`);
+  }
+  if (raw.length > maxItems) {
+    throw new MangaError("INVALID_REQUEST", 400, `${key} \u6761\u76EE\u8FC7\u591A`);
+  }
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (typeof item !== "string" || item.length === 0 || item.length > 1024) {
+      throw new MangaError("INVALID_REQUEST", 400, `${key} \u5305\u542B\u65E0\u6548\u8DEF\u5F84\u9879`);
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
 }
 function parsePosition(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -6166,6 +6228,7 @@ function createMangaService(options) {
       books,
       recent,
       subdirectories: scan.subdirectories,
+      excludedCounts: scan.excludedCounts,
       preferences,
       capabilities: buildCapabilities(tools),
       cacheStats,
@@ -6200,10 +6263,78 @@ function createMangaService(options) {
       sendJson(res, 200, await browseDirectory(target, homeDir));
       return;
     }
+    if (pathname === "/api/roots/preview" && method === "POST") {
+      const body = await readJsonBody(req);
+      const rawPath = requireString(body, "path", 1024);
+      const customLabel = optionalString(body, "label", 80);
+      const canonical = await resolveCanonicalDirectory(rawPath, homeDir);
+      const label = customLabel || path10.basename(canonical) || canonical;
+      const preview = await previewDirectoryBooks(canonical, label);
+      sendJson(res, 200, preview);
+      return;
+    }
+    if (pathname === "/api/roots/books" && method === "GET") {
+      const rootId = url.searchParams.get("rootId")?.trim() ?? "";
+      if (!rootId) throw new MangaError("INVALID_REQUEST", 400, "\u7F3A\u5C11 rootId");
+      const roots = await store.readRoots();
+      const target = roots.find((r) => r.id === rootId);
+      if (!target) throw new MangaError("NOT_FOUND", 404, "\u672A\u627E\u5230\u6307\u5B9A\u7684\u4E66\u5E93\u6839\u76EE\u5F55");
+      const preview = await previewDirectoryBooks(
+        target.path,
+        target.label,
+        target.excludedRelativePaths ?? [],
+        target.id
+      );
+      sendJson(res, 200, preview);
+      return;
+    }
+    if (pathname === "/api/roots/selection" && method === "PUT") {
+      const body = await readJsonBody(req);
+      const rootId = requireString(body, "rootId", 64);
+      const excludedRelativePaths = parseStringList(body.excludedRelativePaths, "excludedRelativePaths");
+      await serializeWrite(async () => {
+        const roots = await store.readRoots();
+        const idx = roots.findIndex((r) => r.id === rootId);
+        if (idx < 0) throw new MangaError("NOT_FOUND", 404, "\u672A\u627E\u5230\u6307\u5B9A\u7684\u4E66\u5E93\u6839\u76EE\u5F55");
+        const next = roots.map((r, i) => {
+          if (i !== idx) return r;
+          return excludedRelativePaths.length > 0 ? { ...r, excludedRelativePaths } : { id: r.id, path: r.path, label: r.label, addedAt: r.addedAt };
+        });
+        await store.writeRoots(next);
+        scanCache = null;
+      });
+      const bootstrap = await buildBootstrap(true);
+      sendJson(res, 200, { bootstrap });
+      return;
+    }
+    if (pathname === "/api/books/exclude" && method === "POST") {
+      const body = await readJsonBody(req);
+      const bookId = requireString(body, "bookId", 64);
+      const scan = await ensureScan(false);
+      const book = scan.booksById.get(bookId);
+      if (!book) throw new MangaError("NOT_FOUND", 404, "\u672A\u627E\u5230\u8BE5\u4E66\u7C4D");
+      await serializeWrite(async () => {
+        const roots = await store.readRoots();
+        const idx = roots.findIndex((r) => r.id === book.rootId);
+        if (idx < 0) throw new MangaError("NOT_FOUND", 404, "\u672A\u627E\u5230\u6240\u5C5E\u4E66\u5E93\u6839\u76EE\u5F55");
+        const next = roots.map((r, i) => {
+          if (i !== idx) return r;
+          const set = new Set(r.excludedRelativePaths ?? []);
+          set.add(book.relativePath);
+          return { ...r, excludedRelativePaths: [...set] };
+        });
+        await store.writeRoots(next);
+        scanCache = null;
+      });
+      const bootstrap = await buildBootstrap(true);
+      sendJson(res, 200, { bootstrap, excludedTitle: book.title });
+      return;
+    }
     if (pathname === "/api/roots" && method === "POST") {
       const body = await readJsonBody(req);
       const rawPath = requireString(body, "path", 1024);
       const customLabel = optionalString(body, "label", 80);
+      const excludedRelativePaths = parseStringList(body.excludedRelativePaths, "excludedRelativePaths");
       const canonical = await resolveCanonicalDirectory(rawPath, homeDir);
       const added = await serializeWrite(async () => {
         const roots = await store.readRoots();
@@ -6217,7 +6348,8 @@ function createMangaService(options) {
           id: randomBytes5(6).toString("hex"),
           path: canonical,
           label: customLabel || path10.basename(canonical) || canonical,
-          addedAt: Date.now()
+          addedAt: Date.now(),
+          ...excludedRelativePaths.length > 0 ? { excludedRelativePaths } : {}
         };
         await store.writeRoots([...roots, root]);
         scanCache = null;

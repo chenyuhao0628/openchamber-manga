@@ -17,6 +17,7 @@ export interface DetailViewCallbacks {
   onOpenChapter: (chapter: ChapterSummary, resumePage: number) => void;
   onUpdateBookPrefs: (patch: Partial<BookPreferences>) => Promise<void>;
   onToggleChapterRead: (chapter: ChapterSummary, completed: boolean) => Promise<void>;
+  onExcludeBook: () => Promise<void>;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -38,6 +39,7 @@ export class DetailView {
   private globalPrefs: GlobalPreferences;
   private descending = false;
   private unreadOnly = false;
+  private confirmingExclude = false;
   private disposables: Disposable[] = [];
   private disposed = false;
 
@@ -170,6 +172,47 @@ export class DetailView {
     });
     this.disposables.push(favBtn);
     heroActions.appendChild(favWrap);
+
+    if (this.confirmingExclude) {
+      const confirmWrap = el('div');
+      const confirmBtn = mountButton(confirmWrap, {
+        label: t('确认移出'),
+        size: 'sm',
+        variant: 'destructive',
+        onClick: () => {
+          this.confirmingExclude = false;
+          void this.callbacks.onExcludeBook();
+        },
+      });
+      this.disposables.push(confirmBtn);
+      heroActions.appendChild(confirmWrap);
+
+      const cancelWrap = el('div');
+      const cancelBtn = mountButton(cancelWrap, {
+        label: t('取消'),
+        size: 'sm',
+        variant: 'ghost',
+        onClick: () => {
+          this.confirmingExclude = false;
+          this.render();
+        },
+      });
+      this.disposables.push(cancelBtn);
+      heroActions.appendChild(cancelWrap);
+    } else {
+      const exWrap = el('div');
+      const exBtn = mountButton(exWrap, {
+        label: t('移出书架'),
+        size: 'sm',
+        variant: 'ghost',
+        onClick: () => {
+          this.confirmingExclude = true;
+          this.render();
+        },
+      });
+      this.disposables.push(exBtn);
+      heroActions.appendChild(exWrap);
+    }
     info.appendChild(heroActions);
 
     // Quick per-book mode selector

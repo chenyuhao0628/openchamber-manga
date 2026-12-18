@@ -12,6 +12,26 @@ export interface LibraryRoot {
   path: string;
   label: string;
   addedAt: number;
+  excludedRelativePaths?: string[];
+}
+
+export interface RootPreviewBook {
+  relativePath: string;
+  title: string;
+  folderPath: string;
+  formats: ChapterFormat[];
+  chapterCount: number;
+  chapterTitles: string[];
+  included: boolean;
+}
+
+export interface RootPreviewPayload {
+  rootId?: string;
+  path: string;
+  label: string;
+  books: RootPreviewBook[];
+  unsupportedCount: number;
+  warnings: ScanWarning[];
 }
 
 export interface BookSummary {
@@ -135,6 +155,7 @@ export interface BootstrapPayload {
   books: BookSummary[];
   recent: BookSummary[];
   subdirectories: SubdirectorySummary[];
+  excludedCounts: Record<string, number>;
   preferences: GlobalPreferences;
   capabilities: ServiceCapabilities;
   cacheStats: CacheStats;

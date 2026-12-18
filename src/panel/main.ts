@@ -244,6 +244,9 @@ function boot(): void {
       onToggleFavorite: (book) => {
         void toggleBookFavorite(book);
       },
+      onExcludeBook: async (book) => {
+        await excludeBookFromShelf(book);
+      },
       onRefresh: async () => {
         try {
           const next = await client.rescan();
@@ -258,6 +261,22 @@ function boot(): void {
       },
       onToast: toast,
     });
+  };
+
+  const excludeBookFromShelf = async (book: BookSummary): Promise<void> => {
+    try {
+      const res = await client.excludeBook(book.id);
+      bootstrapData = res.bootstrap;
+      toast('info', t('已移出「{title}」，可在书库设置中重新勾选恢复', { title: res.excludedTitle }));
+      if (mode === 'detail') {
+        activeDetail = null;
+        showLibrary();
+      } else {
+        libraryView?.updateData(res.bootstrap);
+      }
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : t('未知错误'));
+    }
   };
 
   const toggleBookFavorite = async (book: BookSummary): Promise<void> => {
@@ -334,6 +353,9 @@ function boot(): void {
         } catch (err) {
           toast('error', err instanceof Error ? err.message : t('未知错误'));
         }
+      },
+      onExcludeBook: async () => {
+        await excludeBookFromShelf(detail.book);
       },
     });
   };

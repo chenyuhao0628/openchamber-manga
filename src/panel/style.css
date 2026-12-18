@@ -145,7 +145,9 @@
 }
 
 .manga-subdir-slot {
-  width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .manga-filter-row {
@@ -156,10 +158,44 @@
   flex-wrap: wrap;
 }
 
+.manga-filter-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.manga-fav-filter-slot {
+  flex: 0 0 auto;
+}
+
 .manga-sort-slot {
-  min-width: 128px;
-  flex: 1;
-  max-width: 190px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.manga-filter-row .oc-sdk-btn[data-size="sm"],
+.manga-filter-row .oc-sdk-trigger {
+  height: 30px;
+}
+
+:root[data-manga-pointer="coarse"] .manga-filter-row .oc-sdk-btn[data-size="sm"],
+:root[data-manga-pointer="coarse"] .manga-filter-row .oc-sdk-trigger {
+  height: 36px;
+}
+
+@supports (container-type: inline-size) {
+  @container (max-width: 340px) {
+    .manga-subdir-slot {
+      flex: 1 1 100%;
+    }
+    .manga-subdir-slot .oc-sdk-trigger {
+      width: 100%;
+      justify-content: space-between;
+    }
+  }
 }
 
 .manga-section {
@@ -363,16 +399,23 @@
   background: var(--oc-primary);
 }
 
-.manga-fav-btn {
+.manga-card-corner-tools {
   position: absolute;
   right: 5px;
   top: 5px;
   z-index: 3;
-  width: 28px;
-  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.manga-fav-btn,
+.manga-remove-card-btn {
+  width: 26px;
+  height: 26px;
   border-radius: 999px;
   border: 0;
-  background: rgba(15, 18, 24, 0.56);
+  background: rgba(15, 18, 24, 0.58);
   color: #e2e8f0;
   font-size: 14px;
   line-height: 1;
@@ -385,6 +428,50 @@
 .manga-fav-btn.is-fav {
   color: #fbbf24;
   background: rgba(15, 18, 24, 0.78);
+}
+
+.manga-remove-card-btn:hover {
+  background: rgba(220, 38, 38, 0.86);
+  color: #fff;
+}
+
+.manga-card-confirm {
+  padding: 6px 8px;
+  border-top: 1px solid var(--oc-border);
+  background: color-mix(in srgb, var(--oc-error) 8%, var(--ext-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.manga-card-confirm-label {
+  font-size: 11px;
+  color: var(--oc-error-text, var(--oc-fg));
+  font-weight: 500;
+}
+
+.manga-card-confirm-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.manga-mini-btn {
+  flex: 1;
+  min-height: 26px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--oc-border);
+  background: var(--ext-bg);
+  color: var(--oc-fg);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.manga-mini-btn.is-danger {
+  background: var(--oc-error, #dc2626);
+  color: #fff;
+  border-color: transparent;
 }
 
 .manga-book-meta {
@@ -557,6 +644,77 @@
   color: var(--oc-muted);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+/* Scan-then-pick book checklist */
+.manga-picker-box {
+  border: 1px solid color-mix(in srgb, var(--oc-primary) 38%, var(--oc-border));
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--ext-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.manga-picker-quick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.manga-picker-list {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.manga-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--oc-border);
+  background: var(--manga-surface-subtle);
+  cursor: pointer;
+}
+
+.manga-picker-row.is-checked {
+  border-color: color-mix(in srgb, var(--oc-primary) 45%, var(--oc-border));
+  background: color-mix(in srgb, var(--oc-primary) 7%, var(--ext-bg));
+}
+
+.manga-picker-checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--oc-primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.manga-picker-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.manga-picker-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manga-picker-footer {
+  padding-top: 4px;
+  border-top: 1px solid var(--oc-border);
 }
 
 .manga-cap-pills {

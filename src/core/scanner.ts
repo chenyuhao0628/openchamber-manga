@@ -15,6 +15,7 @@ import type {
   ChapterContentKind,
   ChapterFormat,
   LibraryRoot,
+  RootPreviewPayload,
   ScanWarning,
   SubdirectorySummary,
 } from '../shared/types.ts';
@@ -61,6 +62,7 @@ export interface ScanResult {
   booksById: Map<string, IndexedBook>;
   chaptersById: Map<string, IndexedChapter>;
   subdirectories: SubdirectorySummary[];
+  excludedCounts: Record<string, number>;
   warnings: ScanWarning[];
   unsupportedCount: number;
   scannedAt: number;
@@ -690,14 +692,59 @@ function buildSubdirectories(books: readonly IndexedBook[]): SubdirectorySummary
   });
 }
 
+export async function previewDirectoryBooks(
+  canonicalPath: string,
+  label: string,
+  excludedRelativePaths: readonly string[] = [],
+  rootId?: string,
+): Promise<RootPreviewPayload> {
+  const tempRoot: LibraryRoot = {
+    id: rootId ?? 'preview',
+    path: canonicalPath,
+    label,
+    addedAt: Date.now(),
+  };
+  const partial = await scanSingleRoot(tempRoot);
+  const excludedSet = new Set(excludedRelativePaths);
+  const books = partial.books
+    .sort((a, b) => compareNatural(a.relativePath, b.relativePath))
+    .map((b) => ({
+      relativePath: b.relativePath,
+      title: b.title,
+      folderPath: b.folderPath,
+      formats: b.formats,
+      chapterCount: b.chapters.length,
+      chapterTitles: b.chapters.slice(0, 50).map((c) => c.title),
+      included: !excludedSet.has(b.relativePath),
+    }));
+  return {
+    ...(rootId ? { rootId } : {}),
+    path: canonicalPath,
+    label,
+    books,
+    unsupportedCount: partial.unsupportedCount,
+    warnings: partial.warnings,
+  };
+}
+
 export async function scanLibraryRoots(roots: LibraryRoot[]): Promise<ScanResult> {
   const books: IndexedBook[] = [];
   const warnings: ScanWarning[] = [];
+  const excludedCounts: Record<string, number> = {};
   let unsupportedCount = 0;
 
   for (const root of roots) {
     const partial = await scanSingleRoot(root);
-    books.push(...partial.books);
+    const excludedSet = new Set(root.excludedRelativePaths ?? []);
+    let hiddenCount = 0;
+    for (const book of partial.books) {
+      if (excludedSet.has(book.relativePath)) {
+        hiddenCount += 1;
+        continue;
+      }
+      books.push(book);
+    }
+    excludedCounts[root.id] = hiddenCount;
     warnings.push(...partial.warnings);
     unsupportedCount += partial.unsupportedCount;
   }
@@ -718,6 +765,7 @@ export async function scanLibraryRoots(roots: LibraryRoot[]): Promise<ScanResult
     booksById,
     chaptersById,
     subdirectories: buildSubdirectories(books),
+    excludedCounts,
     warnings,
     unsupportedCount,
     scannedAt: Date.now(),

@@ -164,16 +164,25 @@ export class MangaStore {
     if (parsed.version !== 1 || !Array.isArray(parsed.roots)) {
       throw new MangaError('STORE_CORRUPT', 500, `书库配置文件格式不受支持：${this.libraryPath}`);
     }
-    return parsed.roots.filter(
-      (item): item is LibraryRoot =>
-        Boolean(
-          item &&
-            typeof item.id === 'string' &&
-            typeof item.path === 'string' &&
-            typeof item.label === 'string' &&
-            typeof item.addedAt === 'number',
-        ),
-    );
+    return parsed.roots
+      .filter(
+        (item): item is LibraryRoot =>
+          Boolean(
+            item &&
+              typeof item.id === 'string' &&
+              typeof item.path === 'string' &&
+              typeof item.label === 'string' &&
+              typeof item.addedAt === 'number',
+          ),
+      )
+      .map((item) => {
+        const excluded = Array.isArray(item.excludedRelativePaths)
+          ? [...new Set(item.excludedRelativePaths.filter((p): p is string => typeof p === 'string' && p.length > 0))]
+          : [];
+        return excluded.length > 0
+          ? { ...item, excludedRelativePaths: excluded }
+          : { id: item.id, path: item.path, label: item.label, addedAt: item.addedAt };
+      });
   }
 
   async writeRoots(roots: LibraryRoot[]): Promise<void> {

@@ -13,6 +13,7 @@ import type {
   BootstrapPayload,
   BrowseDirPayload,
   ChapterPagesPayload,
+  RootPreviewPayload,
 } from '../src/shared/types.ts';
 import { makePdfBuffer, makePng, makeRar4Buffer, makeZipBuffer } from './fixtures.ts';
 
@@ -139,14 +140,56 @@ test('bundled service/main.js end-to-end: auth, browse, roots, CBZ/CBR/PDF, Tail
     const browse = (await browseRes.json()) as BrowseDirPayload;
     assert.ok(browse.dirs.some((d) => d.name === 'Comics' && d.readable));
 
-    // 4. Add library root using ~/Comics
-    const addRes = await fetch(`${base}/api/roots`, {
+    // 3b. Preview scan without saving to library.json
+    const previewRes = await fetch(`${base}/api/roots/preview`, {
       method: 'POST',
       headers: { ...auth, 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: '~/Comics', label: 'My Comics' }),
     });
+    assert.equal(previewRes.status, 200);
+    const preview = (await previewRes.json()) as RootPreviewPayload;
+    assert.equal(preview.books.length, 2);
+    assert.ok(preview.books.every((b) => b.included === true));
+
+    // Confirm preview didn't mutate library roots
+    const preBoot = (await (await fetch(`${base}/api/bootstrap`, { headers: auth })).json()) as BootstrapPayload;
+    assert.equal(preBoot.roots.length, 0);
+
+    // 4. Add library root using ~/Comics with selective exclusion first, then restore via selection API
+    const addRes = await fetch(`${base}/api/roots`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: '~/Comics',
+        label: 'My Comics',
+        excludedRelativePaths: ['SubCategory/DeepAuthor/NestedPdfComic'],
+      }),
+    });
     assert.equal(addRes.status, 200);
-    const added = (await addRes.json()) as { root: { id: string }; bootstrap: BootstrapPayload };
+    const initialAdded = (await addRes.json()) as { root: { id: string }; bootstrap: BootstrapPayload };
+    assert.equal(initialAdded.bootstrap.books.length, 1);
+    assert.equal(initialAdded.bootstrap.excludedCounts[initialAdded.root.id], 1);
+
+    // Inspect root books checklist & restore all books
+    const rootBooksRes = await fetch(`${base}/api/roots/books?rootId=${initialAdded.root.id}`, {
+      headers: auth,
+    });
+    assert.equal(rootBooksRes.status, 200);
+    const rootBooks = (await rootBooksRes.json()) as RootPreviewPayload;
+    assert.equal(rootBooks.books.length, 2);
+    assert.equal(
+      rootBooks.books.find((b) => b.title === 'NestedPdfComic')?.included,
+      false,
+    );
+
+    const restoreRes = await fetch(`${base}/api/roots/selection`, {
+      method: 'PUT',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootId: initialAdded.root.id, excludedRelativePaths: [] }),
+    });
+    assert.equal(restoreRes.status, 200);
+    const restored = (await restoreRes.json()) as { bootstrap: BootstrapPayload };
+    const added = { root: initialAdded.root, bootstrap: restored.bootstrap };
     assert.equal(added.bootstrap.books.length, 2);
     const book = added.bootstrap.books.find((b) => b.title === 'MultiFormatBook')!;
     assert.ok(book);
@@ -158,6 +201,21 @@ test('bundled service/main.js end-to-end: auth, browse, roots, CBZ/CBR/PDF, Tail
     assert.deepEqual(nestedBook.chapterTitles, ['Episode01']);
     assert.ok(added.bootstrap.subdirectories.some((s) => s.path === 'SubCategory' && s.pdfCount === 1));
     assert.ok(added.bootstrap.subdirectories.some((s) => s.path === 'SubCategory/DeepAuthor' && s.pdfCount === 1));
+
+    // Exclude single book directly from shelf without deleting disk file
+    const excludeRes = await fetch(`${base}/api/books/exclude`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId: nestedBook.id }),
+    });
+    assert.equal(excludeRes.status, 200);
+    const excluded = (await excludeRes.json()) as { bootstrap: BootstrapPayload; excludedTitle: string };
+    assert.equal(excluded.excludedTitle, 'NestedPdfComic');
+    assert.equal(excluded.bootstrap.books.length, 1);
+    assert.equal(excluded.bootstrap.excludedCounts[added.root.id], 1);
+    assert.ok(
+      (await stat(path.join(comicsDir, 'SubCategory', 'DeepAuthor', 'NestedPdfComic', 'Episode01.pdf'))).isFile(),
+    );
 
     // 5. Cover thumbnail endpoint (binary + base64 fallback)
     const coverRes = await fetch(`${base}/api/cover?bookId=${book.id}&w=360`, { headers: auth });

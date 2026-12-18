@@ -31,6 +31,7 @@ import { CacheManager } from '../core/cache-manager.ts';
 import { isMangaError, MangaError } from '../core/errors.ts';
 import { resolveCanonicalDirectory } from '../core/path-guard.ts';
 import {
+  previewDirectoryBooks,
   scanLibraryRoots,
   type IndexedBook,
   type ScanResult,
@@ -42,7 +43,7 @@ import {
   type ResolvedTools,
 } from '../core/tools.ts';
 
-export const SERVICE_VERSION = '0.2.1';
+export const SERVICE_VERSION = '0.3.0';
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const VALID_QUALITIES = new Set<QualityPreset>(['saver', 'balanced', 'original']);
 const VALID_MODES = new Set<ReadingMode>(['strip', 'paged']);
@@ -142,6 +143,28 @@ function optionalString(obj: Record<string, unknown>, key: string, maxLen: numbe
   const value = obj[key].trim();
   if (value.length > maxLen) throw new MangaError('INVALID_REQUEST', 400, `参数 ${key} 过长`);
   return value || undefined;
+}
+
+function parseStringList(raw: unknown, key: string, maxItems = 2000): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw new MangaError('INVALID_REQUEST', 400, `${key} 必须是字符串数组`);
+  }
+  if (raw.length > maxItems) {
+    throw new MangaError('INVALID_REQUEST', 400, `${key} 条目过多`);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.length === 0 || item.length > 1024) {
+      throw new MangaError('INVALID_REQUEST', 400, `${key} 包含无效路径项`);
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 function parsePosition(raw: unknown): ReadingPosition {
@@ -324,6 +347,7 @@ export function createMangaService(options: MangaServiceOptions): MangaServiceIn
       books,
       recent,
       subdirectories: scan.subdirectories,
+      excludedCounts: scan.excludedCounts,
       preferences,
       capabilities: buildCapabilities(tools),
       cacheStats,
@@ -365,10 +389,86 @@ export function createMangaService(options: MangaServiceOptions): MangaServiceIn
       return;
     }
 
+    if (pathname === '/api/roots/preview' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const rawPath = requireString(body, 'path', 1024);
+      const customLabel = optionalString(body, 'label', 80);
+      const canonical = await resolveCanonicalDirectory(rawPath, homeDir);
+      const label = customLabel || path.basename(canonical) || canonical;
+      const preview = await previewDirectoryBooks(canonical, label);
+      sendJson(res, 200, preview);
+      return;
+    }
+
+    if (pathname === '/api/roots/books' && method === 'GET') {
+      const rootId = url.searchParams.get('rootId')?.trim() ?? '';
+      if (!rootId) throw new MangaError('INVALID_REQUEST', 400, '缺少 rootId');
+      const roots = await store.readRoots();
+      const target = roots.find((r) => r.id === rootId);
+      if (!target) throw new MangaError('NOT_FOUND', 404, '未找到指定的书库根目录');
+      const preview = await previewDirectoryBooks(
+        target.path,
+        target.label,
+        target.excludedRelativePaths ?? [],
+        target.id,
+      );
+      sendJson(res, 200, preview);
+      return;
+    }
+
+    if (pathname === '/api/roots/selection' && method === 'PUT') {
+      const body = await readJsonBody(req);
+      const rootId = requireString(body, 'rootId', 64);
+      const excludedRelativePaths = parseStringList(body.excludedRelativePaths, 'excludedRelativePaths');
+      await serializeWrite(async () => {
+        const roots = await store.readRoots();
+        const idx = roots.findIndex((r) => r.id === rootId);
+        if (idx < 0) throw new MangaError('NOT_FOUND', 404, '未找到指定的书库根目录');
+        const next = roots.map((r, i) => {
+          if (i !== idx) return r;
+          return excludedRelativePaths.length > 0
+            ? { ...r, excludedRelativePaths }
+            : { id: r.id, path: r.path, label: r.label, addedAt: r.addedAt };
+        });
+        await store.writeRoots(next);
+        scanCache = null;
+      });
+      const bootstrap = await buildBootstrap(true);
+      sendJson(res, 200, { bootstrap });
+      return;
+    }
+
+    if (pathname === '/api/books/exclude' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const bookId = requireString(body, 'bookId', 64);
+      const scan = await ensureScan(false);
+      const book = scan.booksById.get(bookId);
+      if (!book) throw new MangaError('NOT_FOUND', 404, '未找到该书籍');
+
+      await serializeWrite(async () => {
+        const roots = await store.readRoots();
+        const idx = roots.findIndex((r) => r.id === book.rootId);
+        if (idx < 0) throw new MangaError('NOT_FOUND', 404, '未找到所属书库根目录');
+        const next = roots.map((r, i) => {
+          if (i !== idx) return r;
+          const set = new Set(r.excludedRelativePaths ?? []);
+          set.add(book.relativePath);
+          return { ...r, excludedRelativePaths: [...set] };
+        });
+        await store.writeRoots(next);
+        scanCache = null;
+      });
+
+      const bootstrap = await buildBootstrap(true);
+      sendJson(res, 200, { bootstrap, excludedTitle: book.title });
+      return;
+    }
+
     if (pathname === '/api/roots' && method === 'POST') {
       const body = await readJsonBody(req);
       const rawPath = requireString(body, 'path', 1024);
       const customLabel = optionalString(body, 'label', 80);
+      const excludedRelativePaths = parseStringList(body.excludedRelativePaths, 'excludedRelativePaths');
       const canonical = await resolveCanonicalDirectory(rawPath, homeDir);
 
       const added = await serializeWrite(async () => {
@@ -384,6 +484,7 @@ export function createMangaService(options: MangaServiceOptions): MangaServiceIn
           path: canonical,
           label: customLabel || path.basename(canonical) || canonical,
           addedAt: Date.now(),
+          ...(excludedRelativePaths.length > 0 ? { excludedRelativePaths } : {}),
         };
         await store.writeRoots([...roots, root]);
         scanCache = null;
