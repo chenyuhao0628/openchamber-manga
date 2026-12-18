@@ -76,6 +76,7 @@ export class LibraryView {
   private browserLoading = false;
   private browserError: string | null = null;
   private settingsError: string | null = null;
+  private settingsNotice: string | null = null;
 
   private disposables: Disposable[] = [];
   private coverObserver: IntersectionObserver | null = null;
@@ -610,6 +611,24 @@ export class LibraryView {
       this.disposables.push(banner);
       body.appendChild(errWrap);
     }
+    if (this.settingsNotice) {
+      const okWrap = el('div');
+      const banner = mountBanner(okWrap, {
+        tone: 'success',
+        title: this.settingsNotice,
+        action: {
+          label: t('前往书架'),
+          onClick: () => {
+            this.showSettings = false;
+            this.settingsNotice = null;
+            this.browserState = null;
+            this.render();
+          },
+        },
+      });
+      this.disposables.push(banner);
+      body.appendChild(okWrap);
+    }
 
     // Add root section
     const addSec = el('section', 'manga-panel-card');
@@ -625,6 +644,12 @@ export class LibraryView {
         this.pathDraft = val;
         pathField.update({ value: val });
       },
+    });
+    pathWrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !this.addingRoot) {
+        e.preventDefault();
+        void this.handleAddRoot();
+      }
     });
     this.disposables.push(pathField);
     addSec.appendChild(pathWrap);
@@ -679,7 +704,13 @@ export class LibraryView {
     const rootsSec = el('section', 'manga-panel-card');
     rootsSec.appendChild(el('h2', 'manga-section-title', t('已添加的漫画根目录')));
     rootsSec.appendChild(
-      el('p', 'ext-muted', t('仅从书库列表移除，绝不删除磁盘上的任何漫画文件。')),
+      el(
+        'p',
+        'ext-muted',
+        t(
+          '配置保存在 ~/.config/openchamber/manga/，扩展更新或重装不会清空已选目录与进度；移除仅取消登记，绝不删除磁盘文件。',
+        ),
+      ),
     );
 
     if (this.data.roots.length === 0) {
@@ -687,9 +718,16 @@ export class LibraryView {
     } else {
       const list = el('div', 'manga-root-list');
       for (const root of this.data.roots) {
+        const rootBooks = this.data.books.filter((b) => b.rootId === root.id);
+        const rootPdfs = rootBooks.filter((b) => b.formats.includes('pdf')).length;
+        const countLabel =
+          rootPdfs > 0
+            ? t('{books} 本 · {pdfs} PDF', { books: rootBooks.length, pdfs: rootPdfs })
+            : t('{books} 本', { books: rootBooks.length });
+
         const row = el('div', 'manga-root-row');
         const info = el('div', 'manga-root-info');
-        info.appendChild(el('div', 'manga-root-label', root.label));
+        info.appendChild(el('div', 'manga-root-label', `${root.label} (${countLabel})`));
         info.appendChild(el('div', 'manga-root-path', root.path));
         row.appendChild(info);
 
@@ -742,7 +780,9 @@ export class LibraryView {
 
     // Capabilities & Cache section
     const capSec = el('section', 'manga-panel-card');
-    capSec.appendChild(el('h2', 'manga-section-title', t('格式与 Tailscale 优化能力')));
+    capSec.appendChild(
+      el('h2', 'manga-section-title', `${t('格式与 Tailscale 优化能力')} · v${this.data.version}`),
+    );
 
     const capRow = el('div', 'manga-cap-pills');
     capRow.appendChild(el('span', 'manga-cap-pill is-ok', 'CBZ / ZIP ✓'));
@@ -836,10 +876,24 @@ export class LibraryView {
         bar.appendChild(upWrap);
       }
 
-      const pickWrap = el('div');
-      const pickBtn = mountButton(pickWrap, {
-        label: t('选择当前目录'),
+      const pickAndAddWrap = el('div');
+      const pickAndAddBtn = mountButton(pickAndAddWrap, {
+        label: this.addingRoot ? t('添加中…') : t('选定并添加'),
         size: 'xs',
+        disabled: this.addingRoot,
+        onClick: () => {
+          if (!this.browserState || this.addingRoot) return;
+          void this.handleAddRoot(this.browserState.currentPath);
+        },
+      });
+      this.disposables.push(pickAndAddBtn);
+      bar.appendChild(pickAndAddWrap);
+
+      const fillWrap = el('div');
+      const fillBtn = mountButton(fillWrap, {
+        label: t('仅填入路径'),
+        size: 'xs',
+        variant: 'outline',
         onClick: () => {
           if (!this.browserState) return;
           this.pathDraft = this.browserState.currentPath;
@@ -847,8 +901,8 @@ export class LibraryView {
           this.render();
         },
       });
-      this.disposables.push(pickBtn);
-      bar.appendChild(pickWrap);
+      this.disposables.push(fillBtn);
+      bar.appendChild(fillWrap);
       box.appendChild(bar);
 
       if (this.browserState.dirs.length === 0) {
@@ -897,8 +951,8 @@ export class LibraryView {
     }
   }
 
-  private async handleAddRoot(): Promise<void> {
-    const dirPath = this.pathDraft.trim();
+  private async handleAddRoot(explicitPath?: string): Promise<void> {
+    const dirPath = (explicitPath ?? this.pathDraft).trim();
     if (!dirPath) {
       this.settingsError = t('目录路径（支持 ~/ 开头）');
       this.render();
@@ -906,6 +960,7 @@ export class LibraryView {
     }
     this.addingRoot = true;
     this.settingsError = null;
+    this.settingsNotice = null;
     this.render();
     try {
       const res = await this.client.addRoot(dirPath, this.labelDraft.trim() || undefined);
@@ -914,7 +969,15 @@ export class LibraryView {
       this.browserState = null;
       this.data = res.bootstrap;
       this.callbacks.onBootstrapReplaced(res.bootstrap);
-      this.callbacks.onToast('success', `${t('添加')}: ${res.root.label}`);
+      const addedBooks = res.bootstrap.books.filter((b) => b.rootId === res.root.id);
+      const addedPdfs = addedBooks.filter((b) => b.formats.includes('pdf')).length;
+      const summary = t('已添加「{name}」，发现 {books} 本漫画（含 {pdfs} 本 PDF）', {
+        name: res.root.label,
+        books: addedBooks.length,
+        pdfs: addedPdfs,
+      });
+      this.settingsNotice = summary;
+      this.callbacks.onToast('success', summary);
     } catch (err) {
       this.settingsError = err instanceof Error ? err.message : t('未知错误');
     } finally {

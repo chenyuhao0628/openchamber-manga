@@ -41,13 +41,22 @@ interface IndexCacheFile {
   chapters: Record<string, ChapterDimCacheEntry>;
 }
 
+export function resolveConfigDir(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir(),
+): string {
+  const override = env.OPENCHAMBER_MANGA_CONFIG_DIR?.trim();
+  if (override) return path.resolve(override);
+  return path.join(homeDir, '.config', 'openchamber', 'manga');
+}
+
 export function resolveDataDir(
   env: NodeJS.ProcessEnv = process.env,
   homeDir: string = os.homedir(),
 ): string {
   const fromEnv = env.OPENCHAMBER_SERVICE_DATA_DIR?.trim();
   if (fromEnv) return path.resolve(fromEnv);
-  return path.join(homeDir, '.config', 'openchamber', 'manga');
+  return resolveConfigDir(env, homeDir);
 }
 
 async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
@@ -94,23 +103,62 @@ async function readStrictJson<T>(filePath: string, label: string): Promise<T | n
 
 export class MangaStore {
   readonly dataDir: string;
+  readonly cacheDir: string;
+  private readonly legacyDir: string | null;
   private readonly libraryPath: string;
   private readonly progressPath: string;
   private readonly preferencesPath: string;
   private readonly indexCachePath: string;
+  private migrated = false;
   private dimCacheLoaded = false;
   private dimCache: Record<string, ChapterDimCacheEntry> = {};
   private dimFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(dataDir: string) {
-    this.dataDir = dataDir;
-    this.libraryPath = path.join(dataDir, 'library.json');
-    this.progressPath = path.join(dataDir, 'progress.json');
-    this.preferencesPath = path.join(dataDir, 'preferences.json');
-    this.indexCachePath = path.join(dataDir, 'index-cache.json');
+  constructor(configDir: string, options: { cacheDir?: string; legacyDir?: string | null } = {}) {
+    this.dataDir = configDir;
+    this.cacheDir = options.cacheDir ?? configDir;
+    this.legacyDir =
+      options.legacyDir && path.resolve(options.legacyDir) !== path.resolve(configDir)
+        ? path.resolve(options.legacyDir)
+        : null;
+    this.libraryPath = path.join(configDir, 'library.json');
+    this.progressPath = path.join(configDir, 'progress.json');
+    this.preferencesPath = path.join(configDir, 'preferences.json');
+    this.indexCachePath = path.join(this.cacheDir, 'index-cache.json');
+  }
+
+  /**
+   * One-time best-effort migration from legacy OPENCHAMBER_SERVICE_DATA_DIR
+   * into persistent ~/.config/openchamber/manga/ so updates/reinstalls never lose config.
+   */
+  private async ensureMigrated(): Promise<void> {
+    if (this.migrated) return;
+    this.migrated = true;
+    if (!this.legacyDir) return;
+    const files = ['library.json', 'progress.json', 'preferences.json'];
+    for (const filename of files) {
+      const dest = path.join(this.dataDir, filename);
+      const src = path.join(this.legacyDir, filename);
+      try {
+        await readFile(dest, 'utf8');
+        continue; // destination already exists
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') continue;
+      }
+      try {
+        const raw = await readFile(src, 'utf8');
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          await atomicWriteJson(dest, parsed);
+        }
+      } catch {
+        // Ignore missing or unreadable legacy file
+      }
+    }
   }
 
   async readRoots(): Promise<LibraryRoot[]> {
+    await this.ensureMigrated();
     const parsed = await readStrictJson<LibraryFile>(this.libraryPath, '书库');
     if (!parsed) return [];
     if (parsed.version !== 1 || !Array.isArray(parsed.roots)) {
@@ -136,6 +184,7 @@ export class MangaStore {
     books: Record<string, BookProgress>;
     bookPrefs: Record<string, BookPreferences>;
   }> {
+    await this.ensureMigrated();
     const parsed = await readStrictJson<ProgressFile>(this.progressPath, '阅读进度');
     if (!parsed) {
       return { books: {}, bookPrefs: {} };
@@ -224,6 +273,7 @@ export class MangaStore {
   }
 
   async readPreferences(): Promise<GlobalPreferences> {
+    await this.ensureMigrated();
     const parsed = await readStrictJson<PreferencesFile>(this.preferencesPath, '全局阅读偏好');
     if (!parsed) return { ...DEFAULT_GLOBAL_PREFERENCES };
     if (parsed.version !== 1 || !parsed.preferences || typeof parsed.preferences !== 'object') {

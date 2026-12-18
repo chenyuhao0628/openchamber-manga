@@ -4107,7 +4107,8 @@ async function optimizeImageBytes(rawBytes, options) {
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { mkdir as mkdir2, readFile as readFile3, rm as rm2, stat as stat3 } from "node:fs/promises";
 import path5 from "node:path";
-var pdfSemaphore = new Semaphore(2);
+var pdfInfoSemaphore = new Semaphore(4);
+var pdfRenderSemaphore = new Semaphore(2);
 var pdfCatalogCache = /* @__PURE__ */ new Map();
 var PDF_RENDER_WIDTH = {
   saver: 1080,
@@ -4171,7 +4172,7 @@ async function readPdfCatalog(filePath, tools) {
   if (cached && cached.signature === signature) {
     return cached.catalog;
   }
-  const headRes = await pdfSemaphore.run(
+  const headRes = await pdfInfoSemaphore.run(
     () => runBinary(tools.pdfinfo, ["--", filePath], { timeoutMs: 15e3 })
   );
   const parsedHead = parsePdfInfoOutput(headRes.stdout.toString("utf8"));
@@ -4182,7 +4183,7 @@ async function readPdfCatalog(filePath, tools) {
   let sizeSource = parsedHead;
   if (pageCount > 1 && pageCount <= 600) {
     try {
-      const detailRes = await pdfSemaphore.run(
+      const detailRes = await pdfInfoSemaphore.run(
         () => runBinary(tools.pdfinfo, ["-f", "1", "-l", String(pageCount), "--", filePath], {
           timeoutMs: 2e4
         })
@@ -4230,7 +4231,7 @@ async function renderPdfPage(filePath, pageIndex, options) {
   const prefix = path5.join(workDir, `pdf-${randomBytes2(8).toString("hex")}`);
   const outFile = `${prefix}.jpg`;
   try {
-    await pdfSemaphore.run(
+    await pdfRenderSemaphore.run(
       () => runBinary(
         tools.pdftoppm,
         [
@@ -4250,7 +4251,7 @@ async function renderPdfPage(filePath, pageIndex, options) {
           filePath,
           prefix
         ],
-        { timeoutMs: 25e3 }
+        { timeoutMs: 45e3 }
       )
     );
     return await readFile3(outFile);
@@ -5666,10 +5667,15 @@ import { randomBytes as randomBytes4 } from "node:crypto";
 import { mkdir as mkdir4, readFile as readFile6, rename as rename2, rm as rm4, writeFile as writeFile4 } from "node:fs/promises";
 import os3 from "node:os";
 import path9 from "node:path";
+function resolveConfigDir(env = process.env, homeDir = os3.homedir()) {
+  const override = env.OPENCHAMBER_MANGA_CONFIG_DIR?.trim();
+  if (override) return path9.resolve(override);
+  return path9.join(homeDir, ".config", "openchamber", "manga");
+}
 function resolveDataDir(env = process.env, homeDir = os3.homedir()) {
   const fromEnv = env.OPENCHAMBER_SERVICE_DATA_DIR?.trim();
   if (fromEnv) return path9.resolve(fromEnv);
-  return path9.join(homeDir, ".config", "openchamber", "manga");
+  return resolveConfigDir(env, homeDir);
 }
 async function atomicWriteJson(filePath, data) {
   const dir = path9.dirname(filePath);
@@ -5714,21 +5720,55 @@ async function readStrictJson(filePath, label) {
 }
 var MangaStore = class {
   dataDir;
+  cacheDir;
+  legacyDir;
   libraryPath;
   progressPath;
   preferencesPath;
   indexCachePath;
+  migrated = false;
   dimCacheLoaded = false;
   dimCache = {};
   dimFlushTimer = null;
-  constructor(dataDir) {
-    this.dataDir = dataDir;
-    this.libraryPath = path9.join(dataDir, "library.json");
-    this.progressPath = path9.join(dataDir, "progress.json");
-    this.preferencesPath = path9.join(dataDir, "preferences.json");
-    this.indexCachePath = path9.join(dataDir, "index-cache.json");
+  constructor(configDir, options = {}) {
+    this.dataDir = configDir;
+    this.cacheDir = options.cacheDir ?? configDir;
+    this.legacyDir = options.legacyDir && path9.resolve(options.legacyDir) !== path9.resolve(configDir) ? path9.resolve(options.legacyDir) : null;
+    this.libraryPath = path9.join(configDir, "library.json");
+    this.progressPath = path9.join(configDir, "progress.json");
+    this.preferencesPath = path9.join(configDir, "preferences.json");
+    this.indexCachePath = path9.join(this.cacheDir, "index-cache.json");
+  }
+  /**
+   * One-time best-effort migration from legacy OPENCHAMBER_SERVICE_DATA_DIR
+   * into persistent ~/.config/openchamber/manga/ so updates/reinstalls never lose config.
+   */
+  async ensureMigrated() {
+    if (this.migrated) return;
+    this.migrated = true;
+    if (!this.legacyDir) return;
+    const files = ["library.json", "progress.json", "preferences.json"];
+    for (const filename of files) {
+      const dest = path9.join(this.dataDir, filename);
+      const src = path9.join(this.legacyDir, filename);
+      try {
+        await readFile6(dest, "utf8");
+        continue;
+      } catch (err) {
+        if (err?.code !== "ENOENT") continue;
+      }
+      try {
+        const raw = await readFile6(src, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          await atomicWriteJson(dest, parsed);
+        }
+      } catch {
+      }
+    }
   }
   async readRoots() {
+    await this.ensureMigrated();
     const parsed = await readStrictJson(this.libraryPath, "\u4E66\u5E93");
     if (!parsed) return [];
     if (parsed.version !== 1 || !Array.isArray(parsed.roots)) {
@@ -5744,6 +5784,7 @@ var MangaStore = class {
     await atomicWriteJson(this.libraryPath, { version: 1, roots });
   }
   async readProgressState() {
+    await this.ensureMigrated();
     const parsed = await readStrictJson(this.progressPath, "\u9605\u8BFB\u8FDB\u5EA6");
     if (!parsed) {
       return { books: {}, bookPrefs: {} };
@@ -5812,6 +5853,7 @@ var MangaStore = class {
     return next;
   }
   async readPreferences() {
+    await this.ensureMigrated();
     const parsed = await readStrictJson(this.preferencesPath, "\u5168\u5C40\u9605\u8BFB\u504F\u597D");
     if (!parsed) return { ...DEFAULT_GLOBAL_PREFERENCES };
     if (parsed.version !== 1 || !parsed.preferences || typeof parsed.preferences !== "object") {
@@ -5894,7 +5936,7 @@ var MangaStore = class {
 };
 
 // src/service/server.ts
-var SERVICE_VERSION = "0.2.0";
+var SERVICE_VERSION = "0.2.1";
 var MAX_JSON_BODY_BYTES = 64 * 1024;
 var VALID_QUALITIES = /* @__PURE__ */ new Set(["saver", "balanced", "original"]);
 var VALID_MODES = /* @__PURE__ */ new Set(["strip", "paged"]);
@@ -6056,10 +6098,14 @@ function toChapterSummary(book, progress) {
 function createMangaService(options) {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? os4.homedir();
-  const dataDir = options.dataDir ?? resolveDataDir(env, homeDir);
-  const store = new MangaStore(dataDir);
-  const cache = new CacheManager(dataDir);
-  const workDir = path10.join(dataDir, "tmp");
+  const cacheBaseDir = options.dataDir ?? resolveDataDir(env, homeDir);
+  const configDir = options.dataDir ?? resolveConfigDir(env, homeDir);
+  const store = new MangaStore(configDir, {
+    cacheDir: cacheBaseDir,
+    legacyDir: cacheBaseDir !== configDir ? cacheBaseDir : null
+  });
+  const cache = new CacheManager(cacheBaseDir);
+  const workDir = path10.join(cacheBaseDir, "tmp");
   const hostBridge = env.OPENCHAMBER_HOST_CALLBACK_URL ? createServiceHost({ env }) : null;
   let toolsPromise = null;
   const getTools = () => {

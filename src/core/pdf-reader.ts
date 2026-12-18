@@ -17,7 +17,8 @@ export interface PdfCatalog {
   pages: PdfPageInfo[];
 }
 
-const pdfSemaphore = new Semaphore(2);
+const pdfInfoSemaphore = new Semaphore(4);
+const pdfRenderSemaphore = new Semaphore(2);
 const pdfCatalogCache = new Map<string, { signature: string; catalog: PdfCatalog }>();
 
 const PDF_RENDER_WIDTH: Record<QualityPreset, number> = {
@@ -96,7 +97,7 @@ export async function readPdfCatalog(
     return cached.catalog;
   }
 
-  const headRes = await pdfSemaphore.run(() =>
+  const headRes = await pdfInfoSemaphore.run(() =>
     runBinary(tools.pdfinfo!, ['--', filePath], { timeoutMs: 15_000 }),
   );
   const parsedHead = parsePdfInfoOutput(headRes.stdout.toString('utf8'));
@@ -108,7 +109,7 @@ export async function readPdfCatalog(
   let sizeSource = parsedHead;
   if (pageCount > 1 && pageCount <= 600) {
     try {
-      const detailRes = await pdfSemaphore.run(() =>
+      const detailRes = await pdfInfoSemaphore.run(() =>
         runBinary(tools.pdfinfo!, ['-f', '1', '-l', String(pageCount), '--', filePath], {
           timeoutMs: 20_000,
         }),
@@ -173,7 +174,7 @@ export async function renderPdfPage(
   const outFile = `${prefix}.jpg`;
 
   try {
-    await pdfSemaphore.run(() =>
+    await pdfRenderSemaphore.run(() =>
       runBinary(
         tools.pdftoppm!,
         [
@@ -193,7 +194,7 @@ export async function renderPdfPage(
           filePath,
           prefix,
         ],
-        { timeoutMs: 25_000 },
+        { timeoutMs: 45_000 },
       ),
     );
     return await readFile(outFile);

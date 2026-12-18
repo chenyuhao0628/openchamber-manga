@@ -1,6 +1,6 @@
 {
   "name": "openchamber-manga",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "OpenChamber 本地漫画阅读扩展：支持桌面侧栏、手机工作区抽屉与全屏阅读，兼容图片目录、CBZ、CBR、PDF 与 Tailscale 省流优化。",

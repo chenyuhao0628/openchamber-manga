@@ -53,9 +53,18 @@ export const enMessages = {
   '取消': 'Cancel',
   '仅从书库列表移除，绝不删除磁盘上的任何漫画文件。':
     'Only removes the folder from the library list. No files on disk are ever deleted.',
+  '配置保存在 ~/.config/openchamber/manga/，扩展更新或重装不会清空已选目录与进度；移除仅取消登记，绝不删除磁盘文件。':
+    'Saved in ~/.config/openchamber/manga/ so updates or reinstalls keep your folders and progress. Removing never deletes files on disk.',
   '选择漫画根目录': 'Choose Library Folder',
   '上级目录': 'Parent',
   '选择当前目录': 'Select This Folder',
+  '选定并添加': 'Add This Folder',
+  '仅填入路径': 'Fill Path Only',
+  '前往书架': 'Open Shelf',
+  '已添加「{name}」，发现 {books} 本漫画（含 {pdfs} 本 PDF）':
+    'Added "{name}": found {books} comics ({pdfs} PDF)',
+  '{books} 本 · {pdfs} PDF': '{books} books · {pdfs} PDF',
+  '{books} 本': '{books} books',
   '该目录下没有子文件夹': 'No subfolders here',
   '无读取权限': 'No read permission',
   '格式与 Tailscale 优化能力': 'Format & Tailscale Capabilities',

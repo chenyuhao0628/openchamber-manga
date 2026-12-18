@@ -208,3 +208,32 @@ test('MangaStore preserves corrupt JSON files and guards against stale cross-dev
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('MangaStore migrates legacy OPENCHAMBER_SERVICE_DATA_DIR config into persistent ~/.config dir', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'manga-migrate-'));
+  const legacyDir = path.join(dir, 'legacy-service-data');
+  const persistentDir = path.join(dir, 'persistent-config');
+  try {
+    await mkdir(legacyDir, { recursive: true });
+    await writeFile(
+      path.join(legacyDir, 'library.json'),
+      JSON.stringify({
+        version: 1,
+        roots: [{ id: 'old1', path: '/tmp/comics', label: 'OldComics', addedAt: 100 }],
+      }),
+      'utf8',
+    );
+
+    const store = new MangaStore(persistentDir, { cacheDir: legacyDir, legacyDir });
+    const roots = await store.readRoots();
+    assert.equal(roots.length, 1);
+    assert.equal(roots[0].label, 'OldComics');
+
+    // Confirm persisted into persistentDir so deleting legacyDir still preserves roots
+    await rm(legacyDir, { recursive: true, force: true });
+    const afterCleanup = new MangaStore(persistentDir);
+    assert.equal((await afterCleanup.readRoots())[0].label, 'OldComics');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

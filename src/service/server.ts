@@ -35,14 +35,14 @@ import {
   type IndexedBook,
   type ScanResult,
 } from '../core/scanner.ts';
-import { MangaStore, resolveDataDir } from '../core/store.ts';
+import { MangaStore, resolveConfigDir, resolveDataDir } from '../core/store.ts';
 import {
   buildCapabilities,
   detectTools,
   type ResolvedTools,
 } from '../core/tools.ts';
 
-export const SERVICE_VERSION = '0.2.0';
+export const SERVICE_VERSION = '0.2.1';
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const VALID_QUALITIES = new Set<QualityPreset>(['saver', 'balanced', 'original']);
 const VALID_MODES = new Set<ReadingMode>(['strip', 'paged']);
@@ -241,10 +241,14 @@ function toChapterSummary(
 export function createMangaService(options: MangaServiceOptions): MangaServiceInstance {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? os.homedir();
-  const dataDir = options.dataDir ?? resolveDataDir(env, homeDir);
-  const store = new MangaStore(dataDir);
-  const cache = new CacheManager(dataDir);
-  const workDir = path.join(dataDir, 'tmp');
+  const cacheBaseDir = options.dataDir ?? resolveDataDir(env, homeDir);
+  const configDir = options.dataDir ?? resolveConfigDir(env, homeDir);
+  const store = new MangaStore(configDir, {
+    cacheDir: cacheBaseDir,
+    legacyDir: cacheBaseDir !== configDir ? cacheBaseDir : null,
+  });
+  const cache = new CacheManager(cacheBaseDir);
+  const workDir = path.join(cacheBaseDir, 'tmp');
 
   const hostBridge = env.OPENCHAMBER_HOST_CALLBACK_URL
     ? createServiceHost({ env })
