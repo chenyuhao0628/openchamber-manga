@@ -5983,7 +5983,7 @@ var MangaStore = class {
 };
 
 // src/service/server.ts
-var SERVICE_VERSION = "0.4.0";
+var SERVICE_VERSION = "0.5.0";
 var MAX_JSON_BODY_BYTES = 64 * 1024;
 var VALID_QUALITIES = /* @__PURE__ */ new Set(["saver", "balanced", "original"]);
 var VALID_MODES = /* @__PURE__ */ new Set(["strip", "paged"]);

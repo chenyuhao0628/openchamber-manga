@@ -39,6 +39,12 @@ export const enMessages = {
   '开启后书架、继续阅读与详情封面均会自动打码，配置持久保存在本机。':
     'Masks covers across shelf, continue reading, and detail views. Saved persistently on host.',
   '遮屏': 'Hide',
+  '全屏': 'Fullscreen',
+  '退出全屏': 'Exit Fullscreen',
+  '沉浸': 'Immersive',
+  '退出沉浸': 'Exit Immersive',
+  '已进入零留白沉浸模式（整窗全屏可用右上角展开图标或侧栏「扩展页面 → 漫画」）':
+    'Edge-to-edge immersive mode active (use top-right expand or sidebar Extension Pages → Manga for full window)',
   '已开启临时遮屏': 'Privacy Screen Active',
   '点击任意处或按 H 恢复阅读': 'Tap anywhere or press H to resume',
   '继续阅读': 'Continue Reading',

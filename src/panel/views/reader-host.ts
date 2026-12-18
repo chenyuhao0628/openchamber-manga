@@ -30,11 +30,13 @@ export interface MountReaderOptions {
   isPhone: boolean;
   isPageSurface: boolean;
   onBack: () => void;
+  onExitPage?: () => void;
   onSelectChapter: (chapterId: string, startPage: number) => void;
   onUpdateBookPrefs: (patch: Partial<BookPreferences>) => Promise<void>;
   onUpdateGlobalPrefs: (patch: Partial<GlobalPreferences>) => Promise<void>;
   onUpdateDevicePrefs: (patch: Partial<DeviceReaderPrefs>) => Promise<void>;
   onProgressSaved: (progress: BookProgress) => void;
+  onToast?: (kind: 'info' | 'success' | 'error', message: string) => void;
 }
 
 /**

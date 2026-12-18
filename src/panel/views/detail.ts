@@ -19,6 +19,8 @@ import {
 type Disposable = { dispose: () => void };
 
 export interface DetailViewCallbacks {
+  isPageSurface?: boolean;
+  onExitPage?: () => void;
   onBack: () => void;
   onOpenChapter: (chapter: ChapterSummary, resumePage: number) => void;
   onUpdateBookPrefs: (patch: Partial<BookPreferences>) => Promise<void>;
@@ -43,6 +45,7 @@ export class DetailView {
   private readonly callbacks: DetailViewCallbacks;
   private detail: BookDetailPayload;
   private globalPrefs: GlobalPreferences;
+  private isPageSurface: boolean;
   private descending = false;
   private unreadOnly = false;
   private confirmingExclude = false;
@@ -61,6 +64,13 @@ export class DetailView {
     this.detail = detail;
     this.globalPrefs = globalPrefs;
     this.callbacks = callbacks;
+    this.isPageSurface = callbacks.isPageSurface ?? false;
+    this.render();
+  }
+
+  setPageSurface(next: boolean): void {
+    if (this.isPageSurface === next) return;
+    this.isPageSurface = next;
     this.render();
   }
 
@@ -122,6 +132,17 @@ export class DetailView {
     this.disposables.push(backBtn);
     top.appendChild(backWrap);
     top.appendChild(el('h1', 'manga-h1 manga-ellipsis', displayTitle));
+    if (this.isPageSurface && this.callbacks.onExitPage) {
+      const exitWrap = el('div');
+      const exitBtn = mountButton(exitWrap, {
+        label: t('退出全屏'),
+        size: 'sm',
+        variant: 'ghost',
+        onClick: () => this.callbacks.onExitPage?.(),
+      });
+      this.disposables.push(exitBtn);
+      top.appendChild(exitWrap);
+    }
     shell.appendChild(top);
 
     const body = el('div', 'manga-scroll-body');

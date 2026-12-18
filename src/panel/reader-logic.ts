@@ -10,7 +10,14 @@ export interface SpreadGroup {
   pageIndices: number[];
 }
 
-export type ReaderAction = 'prev' | 'next' | 'toggle-ui' | 'prev-chapter' | 'next-chapter' | 'none';
+export type ReaderAction =
+  | 'prev'
+  | 'next'
+  | 'toggle-ui'
+  | 'toggle-fullscreen'
+  | 'prev-chapter'
+  | 'next-chapter'
+  | 'none';
 
 export function computeVirtualWindow(
   currentIndex: number,
@@ -116,6 +123,9 @@ export function resolveKeyAction(
       return 'prev-chapter';
     case ']':
       return 'next-chapter';
+    case 'f':
+    case 'F':
+      return 'toggle-fullscreen';
     case 'Escape':
       return 'toggle-ui';
     default:

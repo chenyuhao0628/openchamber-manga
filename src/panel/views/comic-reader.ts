@@ -13,6 +13,11 @@ import type {
   ReadingMode,
 } from '../../shared/types.ts';
 import { ClientApiError, type LoadedImageAsset, type MangaClient } from '../client.ts';
+import {
+  enterBestEffortFullscreen,
+  exitNativeFullscreenIfActive,
+  isNativeFullscreenActive,
+} from '../fullscreen.ts';
 import { t } from '../i18n.ts';
 import { maskDisplayTitle } from '../privacy.ts';
 import {
@@ -41,11 +46,13 @@ export interface ComicReaderOptions {
   isPhone: boolean;
   isPageSurface: boolean;
   onBack: () => void;
+  onExitPage?: () => void;
   onSelectChapter: (chapterId: string, startPage: number) => void;
   onUpdateBookPrefs: (patch: Partial<BookPreferences>) => Promise<void>;
   onUpdateGlobalPrefs: (patch: Partial<GlobalPreferences>) => Promise<void>;
   onUpdateDevicePrefs: (patch: Partial<DeviceReaderPrefs>) => Promise<void>;
   onProgressSaved: (progress: BookProgress) => void;
+  onToast?: (kind: 'info' | 'success' | 'error', message: string) => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -86,6 +93,10 @@ export class ComicReader {
   private hudVisible = true;
   private activeDrawer: 'none' | 'chapters' | 'settings' = 'none';
   private zoomed = false;
+  private immersive = false;
+  private nativeFullscreen = false;
+  private shownFullscreenFallbackHint = false;
+  private fullscreenBtnEl: HTMLButtonElement | null = null;
   private curtainActive = false;
   private curtainEl: HTMLElement | null = null;
   private lastTransferBadge = '';
@@ -116,6 +127,7 @@ export class ComicReader {
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onResizeBound: () => void;
+  private readonly onFullscreenChangeBound: () => void;
 
   constructor(opts: ComicReaderOptions) {
     this.opts = opts;
@@ -139,8 +151,11 @@ export class ComicReader {
         this.renderPagedView();
       }
     };
+    this.onFullscreenChangeBound = () => this.handleFullscreenChange();
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('resize', this.onResizeBound);
+    document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
+    document.addEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
 
     this.renderShell();
   }
@@ -217,6 +232,9 @@ export class ComicReader {
     this.flushProgressNow();
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('resize', this.onResizeBound);
+    document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
+    document.removeEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
+    void exitNativeFullscreenIfActive();
     if (this.scrollTrackRaf) cancelAnimationFrame(this.scrollTrackRaf);
     this.clearDisposables();
     this.releaseAllStripUrls();
@@ -253,7 +271,7 @@ export class ComicReader {
 
     const shell = el(
       'div',
-      `manga-reader-shell${dark ? ' is-dark-canvas' : ''}${this.hudVisible ? ' hud-visible' : ' hud-hidden'}${this.zoomed ? ' is-zoomed' : ''}`,
+      `manga-reader-shell${dark ? ' is-dark-canvas' : ''}${this.hudVisible ? ' hud-visible' : ' hud-hidden'}${this.zoomed ? ' is-zoomed' : ''}${this.immersive ? ' is-immersive' : ''}`,
     );
     this.hudRootEl = shell;
     this.root.appendChild(shell);
@@ -263,6 +281,7 @@ export class ComicReader {
     const backBtn = el('button', 'manga-hud-btn', `← ${t('返回')}`);
     backBtn.type = 'button';
     backBtn.addEventListener('click', () => {
+      void exitNativeFullscreenIfActive();
       this.flushProgressNow();
       this.opts.onBack();
     });
@@ -288,6 +307,20 @@ export class ComicReader {
       this.setCurtainActive(true);
     });
     rightBtns.appendChild(curtainBtn);
+
+    const fsBtn = el(
+      'button',
+      `manga-hud-btn${this.immersive ? ' is-primary' : ''}`,
+      this.fullscreenButtonLabel(),
+    );
+    fsBtn.type = 'button';
+    fsBtn.title = `${t('全屏')} (F)`;
+    fsBtn.addEventListener('click', () => {
+      void this.toggleFullscreen();
+    });
+    this.fullscreenBtnEl = fsBtn;
+    rightBtns.appendChild(fsBtn);
+
     if (mode === 'paged') {
       const zoomBtn = el(
         'button',
@@ -317,6 +350,17 @@ export class ComicReader {
       this.renderDrawer();
     });
     rightBtns.appendChild(setBtn);
+
+    if (this.isPageSurface && this.opts.onExitPage) {
+      const exitPageBtn = el('button', 'manga-hud-btn', t('退出全屏'));
+      exitPageBtn.type = 'button';
+      exitPageBtn.addEventListener('click', () => {
+        void exitNativeFullscreenIfActive();
+        this.flushProgressNow();
+        this.opts.onExitPage?.();
+      });
+      rightBtns.appendChild(exitPageBtn);
+    }
     topBar.appendChild(rightBtns);
     shell.appendChild(topBar);
 
@@ -423,6 +467,75 @@ export class ComicReader {
     if (this.curtainEl) {
       this.curtainEl.hidden = !active;
     }
+  }
+
+  private fullscreenButtonLabel(): string {
+    if (this.isPageSurface) {
+      return this.immersive ? t('退出沉浸') : t('沉浸');
+    }
+    if (!this.immersive) return t('全屏');
+    return this.nativeFullscreen ? t('退出全屏') : t('退出沉浸');
+  }
+
+  private syncImmersiveUi(): void {
+    if (this.hudRootEl) {
+      this.hudRootEl.classList.toggle('is-immersive', this.immersive);
+    }
+    if (this.fullscreenBtnEl) {
+      this.fullscreenBtnEl.textContent = this.fullscreenButtonLabel();
+      this.fullscreenBtnEl.classList.toggle('is-primary', this.immersive);
+    }
+  }
+
+  private handleFullscreenChange(): void {
+    if (this.disposed) return;
+    const active = isNativeFullscreenActive();
+    const wasNative = this.nativeFullscreen;
+    this.nativeFullscreen = active;
+    if (wasNative && !active && this.immersive) {
+      this.immersive = false;
+      this.syncImmersiveUi();
+      this.setHudVisible(true);
+    } else {
+      this.syncImmersiveUi();
+    }
+  }
+
+  private async toggleFullscreen(): Promise<void> {
+    if (this.immersive || this.nativeFullscreen) {
+      await this.exitImmersive();
+      return;
+    }
+    this.immersive = true;
+    this.activeDrawer = 'none';
+    this.renderDrawer();
+    this.syncImmersiveUi();
+    this.setHudVisible(false);
+
+    const target = document.documentElement ?? this.hudRootEl;
+    if (!target) return;
+    const result = await enterBestEffortFullscreen(target);
+    if (this.disposed) return;
+
+    if (result === 'native') {
+      this.nativeFullscreen = true;
+      this.syncImmersiveUi();
+    } else if (!this.shownFullscreenFallbackHint) {
+      this.shownFullscreenFallbackHint = true;
+      this.opts.onToast?.(
+        'info',
+        t('已进入零留白沉浸模式（整窗全屏可用右上角展开图标或侧栏「扩展页面 → 漫画」）'),
+      );
+    }
+  }
+
+  private async exitImmersive(): Promise<void> {
+    this.immersive = false;
+    this.nativeFullscreen = false;
+    await exitNativeFullscreenIfActive();
+    if (this.disposed) return;
+    this.syncImmersiveUi();
+    this.setHudVisible(true);
   }
 
   private formatPageCounter(): string {
@@ -991,9 +1104,19 @@ export class ComicReader {
       }
       return;
     }
+    if (event.key === 'Escape' && this.immersive) {
+      event.preventDefault();
+      void this.exitImmersive();
+      return;
+    }
     const action = resolveKeyAction(event.key, this.effectiveDirection());
     if (action === 'none') return;
 
+    if (action === 'toggle-fullscreen') {
+      event.preventDefault();
+      void this.toggleFullscreen();
+      return;
+    }
     if (action === 'toggle-ui') {
       event.preventDefault();
       this.toggleHud();

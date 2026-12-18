@@ -15,6 +15,12 @@ import {
   type QualityPreset,
 } from '../shared/types.ts';
 import { ClientApiError, MangaClient } from './client.ts';
+import {
+  ACTIVE_READING_STORAGE_KEY,
+  parseActiveReadingState,
+  shouldAutoResumeOnPage,
+  type ActiveReadingState,
+} from './fullscreen.ts';
 import { i18n, t } from './i18n.ts';
 import styleCss from './style.css';
 import { DetailView } from './views/detail.ts';
@@ -162,6 +168,26 @@ function boot(): void {
     void host.toast({ kind, message }).catch(() => undefined);
   };
 
+  const exitPageSurface = (): void => {
+    void host.close().catch(() => undefined);
+  };
+
+  const saveActiveReading = (state: ActiveReadingState): void => {
+    void host.storage
+      .set(ACTIVE_READING_STORAGE_KEY, {
+        bookId: state.bookId,
+        chapterId: state.chapterId,
+        pageIndex: state.pageIndex,
+        ...(state.scrollRatio !== undefined ? { scrollRatio: state.scrollRatio } : {}),
+        updatedAt: state.updatedAt,
+      })
+      .catch(() => undefined);
+  };
+
+  const clearActiveReading = (): void => {
+    void host.storage.delete(ACTIVE_READING_STORAGE_KEY).catch(() => undefined);
+  };
+
   const loadDevicePrefs = async (): Promise<void> => {
     const fallback = defaultDevicePrefs(isPhone);
     if (!supportsDeviceStorage) {
@@ -235,6 +261,8 @@ function boot(): void {
     unmountCurrentView();
     mode = 'library';
     libraryView = new LibraryView(root, client, bootstrapData, {
+      isPageSurface,
+      onExitPage: exitPageSurface,
       onOpenBook: (book) => {
         void openBookDetail(book);
       },
@@ -313,6 +341,8 @@ function boot(): void {
     mode = 'detail';
     const globalPrefs = bootstrapData?.preferences ?? DEFAULT_GLOBAL_PREFERENCES;
     detailView = new DetailView(root, client, detail, globalPrefs, {
+      isPageSurface,
+      onExitPage: exitPageSurface,
       onBack: () => showLibrary(),
       onOpenChapter: (chapter, startPage) => {
         void openChapterReader(detail, chapter, startPage);
@@ -457,6 +487,13 @@ function boot(): void {
       unmountCurrentView();
       mode = 'reader';
       activeReaderBookId = detail.book.id;
+      saveActiveReading({
+        bookId: detail.book.id,
+        chapterId: chapter.id,
+        pageIndex: effectivePage,
+        scrollRatio: effectiveScroll,
+        updatedAt: Date.now(),
+      });
 
       activeReader = mountReaderHost({
         container: root,
@@ -471,12 +508,14 @@ function boot(): void {
         isPhone,
         isPageSurface,
         onBack: () => {
+          clearActiveReading();
           if (detail.chapters.length > 1 && activeDetail) {
             showDetail(activeDetail);
           } else {
             showLibrary();
           }
         },
+        onExitPage: exitPageSurface,
         onSelectChapter: (nextChapterId, page) => {
           const nextCh = (activeDetail ?? detail).chapters.find((c) => c.id === nextChapterId);
           if (nextCh) {
@@ -510,7 +549,17 @@ function boot(): void {
         onUpdateDevicePrefs: saveDevicePrefs,
         onProgressSaved: (progress) => {
           applyProgressLocally(progress);
+          if (progress.position.kind === 'pages') {
+            saveActiveReading({
+              bookId: progress.bookId,
+              chapterId: progress.chapterId,
+              pageIndex: progress.position.pageIndex,
+              scrollRatio: progress.position.scrollRatio,
+              updatedAt: progress.updatedAt,
+            });
+          }
         },
+        onToast: toast,
       });
     } catch (err) {
       if (seq !== navSeq) return;
@@ -523,12 +572,51 @@ function boot(): void {
     }
   };
 
+  const tryAutoResumeOnPage = async (data: BootstrapPayload): Promise<boolean> => {
+    if (!isPageSurface) return false;
+    let rawActive: unknown;
+    try {
+      rawActive = await host.storage.get(ACTIVE_READING_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+    const activeState = parseActiveReadingState(rawActive);
+    if (!shouldAutoResumeOnPage(activeState, isPageSurface)) return false;
+    const matchedBook = data.books.find((b) => b.id === activeState.bookId);
+    if (!matchedBook) return false;
+    try {
+      const detail = await client.getBookDetail(matchedBook.id);
+      let targetChapterId = activeState.chapterId;
+      let targetPage = activeState.pageIndex;
+      let targetScroll = activeState.scrollRatio ?? 0;
+      if (
+        detail.progress &&
+        detail.progress.updatedAt > activeState.updatedAt &&
+        detail.progress.position.kind === 'pages'
+      ) {
+        targetChapterId = detail.progress.chapterId;
+        targetPage = detail.progress.position.pageIndex;
+        targetScroll = detail.progress.position.scrollRatio ?? 0;
+      }
+      const targetChapter =
+        detail.chapters.find((c) => c.id === targetChapterId) ?? detail.chapters[0];
+      if (!targetChapter) return false;
+      await openChapterReader(detail, targetChapter, targetPage, targetScroll);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const initializeData = async (): Promise<void> => {
     renderLoading(t('正在加载漫画书库…'));
     try {
       await loadDevicePrefs();
       const data = await client.bootstrap();
       bootstrapData = data;
+      if (await tryAutoResumeOnPage(data)) {
+        return;
+      }
       showLibrary();
     } catch (err) {
       if (err instanceof ClientApiError && (err.code === 'NO_SERVICE' || err.code === 'DISABLED')) {
@@ -565,6 +653,8 @@ function boot(): void {
       return;
     }
 
+    libraryView?.setPageSurface(isPageSurface);
+    detailView?.setPageSurface(isPageSurface);
     activeReader?.updateContext({ isPhone, isPageSurface });
     if (localeChanged) {
       if (mode === 'library') libraryView?.rerender();

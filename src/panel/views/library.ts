@@ -36,6 +36,8 @@ import {
 type Disposable = { dispose: () => void };
 
 export interface LibraryViewCallbacks {
+  isPageSurface?: boolean;
+  onExitPage?: () => void;
   onOpenBook: (book: BookSummary) => void;
   onContinueBook: (book: BookSummary) => void;
   onToggleFavorite: (book: BookSummary) => void;
@@ -69,6 +71,7 @@ export class LibraryView {
   private readonly client: MangaClient;
   private readonly callbacks: LibraryViewCallbacks;
   private data: BootstrapPayload;
+  private isPageSurface: boolean;
 
   private searchQuery = '';
   private favoritesOnly = false;
@@ -108,6 +111,13 @@ export class LibraryView {
     this.client = client;
     this.data = initialData;
     this.callbacks = callbacks;
+    this.isPageSurface = callbacks.isPageSurface ?? false;
+    this.render();
+  }
+
+  setPageSurface(next: boolean): void {
+    if (this.isPageSurface === next) return;
+    this.isPageSurface = next;
     this.render();
   }
 
@@ -225,6 +235,20 @@ export class LibraryView {
     });
     this.disposables.push(settingsBtn);
     actions.appendChild(settingsWrap);
+
+    if (this.isPageSurface && this.callbacks.onExitPage) {
+      const exitWrap = el('div');
+      const exitBtn = mountButton(exitWrap, {
+        label: t('退出全屏'),
+        size: 'sm',
+        variant: 'ghost',
+        onClick: () => {
+          this.callbacks.onExitPage?.();
+        },
+      });
+      this.disposables.push(exitBtn);
+      actions.appendChild(exitWrap);
+    }
     header.appendChild(actions);
     shell.appendChild(header);
 

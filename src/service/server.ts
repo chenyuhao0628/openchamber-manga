@@ -44,7 +44,7 @@ import {
   type ResolvedTools,
 } from '../core/tools.ts';
 
-export const SERVICE_VERSION = '0.4.0';
+export const SERVICE_VERSION = '0.5.0';
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const VALID_QUALITIES = new Set<QualityPreset>(['saver', 'balanced', 'original']);
 const VALID_MODES = new Set<ReadingMode>(['strip', 'paged']);
