@@ -1,0 +1,875 @@
+import {
+  mountBanner,
+  mountButton,
+  mountEmpty,
+  mountSearchField,
+  mountSelect,
+  mountTextField,
+} from '@openchamber/sdk/ui';
+import { formatBytes } from '../../shared/mime.ts';
+import type {
+  BookSummary,
+  BootstrapPayload,
+  BrowseDirPayload,
+  ChapterFormat,
+} from '../../shared/types.ts';
+import type { MangaClient } from '../client.ts';
+import { t } from '../i18n.ts';
+
+type Disposable = { dispose: () => void };
+
+export interface LibraryViewCallbacks {
+  onOpenBook: (book: BookSummary) => void;
+  onContinueBook: (book: BookSummary) => void;
+  onToggleFavorite: (book: BookSummary) => void;
+  onRefresh: () => Promise<void>;
+  onBootstrapReplaced: (next: BootstrapPayload) => void;
+  onToast: (kind: 'info' | 'success' | 'error', message: string) => void;
+}
+
+type SortKey = 'recent' | 'title' | 'updated';
+
+const FORMAT_LABELS: Record<ChapterFormat, string> = {
+  folder: 'DIR',
+  cbz: 'CBZ',
+  cbr: 'CBR',
+  pdf: 'PDF',
+};
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+export class LibraryView {
+  readonly root: HTMLElement;
+  private readonly client: MangaClient;
+  private readonly callbacks: LibraryViewCallbacks;
+  private data: BootstrapPayload;
+
+  private searchQuery = '';
+  private favoritesOnly = false;
+  private sortBy: SortKey = 'recent';
+  private showSettings = false;
+  private refreshing = false;
+
+  // Settings/add-root state preserved across re-renders
+  private pathDraft = '';
+  private labelDraft = '';
+  private addingRoot = false;
+  private confirmingRemoveId: string | null = null;
+  private clearingCache = false;
+  private browserState: BrowseDirPayload | null = null;
+  private browserLoading = false;
+  private browserError: string | null = null;
+  private settingsError: string | null = null;
+
+  private disposables: Disposable[] = [];
+  private coverObserver: IntersectionObserver | null = null;
+  private disposed = false;
+
+  constructor(
+    container: HTMLElement,
+    client: MangaClient,
+    initialData: BootstrapPayload,
+    callbacks: LibraryViewCallbacks,
+  ) {
+    this.root = container;
+    this.client = client;
+    this.data = initialData;
+    this.callbacks = callbacks;
+    this.render();
+  }
+
+  updateData(next: BootstrapPayload): void {
+    this.data = next;
+    this.render();
+  }
+
+  rerender(): void {
+    this.render();
+  }
+
+  private clearDisposables(): void {
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+    this.disposables = [];
+    if (this.coverObserver) {
+      this.coverObserver.disconnect();
+      this.coverObserver = null;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearDisposables();
+    this.root.replaceChildren();
+  }
+
+  private filteredBooks(): BookSummary[] {
+    const query = this.searchQuery.trim().toLowerCase();
+    const list = this.data.books.filter((book) => {
+      if (this.favoritesOnly && !book.favorite) return false;
+      if (!query) return true;
+      return (
+        book.title.toLowerCase().includes(query) ||
+        book.relativePath.toLowerCase().includes(query)
+      );
+    });
+
+    list.sort((a, b) => {
+      if (this.sortBy === 'recent') {
+        const aTime = a.progress?.updatedAt ?? 0;
+        const bTime = b.progress?.updatedAt ?? 0;
+        if (aTime !== bTime) return bTime - aTime;
+        return b.updatedAt - a.updatedAt;
+      }
+      if (this.sortBy === 'updated') {
+        if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+      }
+      return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    return list;
+  }
+
+  private render(): void {
+    if (this.disposed) return;
+    this.clearDisposables();
+    this.root.replaceChildren();
+
+    const shell = el('div', 'manga-view manga-library');
+    this.root.appendChild(shell);
+
+    if (this.showSettings) {
+      this.renderSettingsView(shell);
+      return;
+    }
+
+    this.renderShelfView(shell);
+  }
+
+  private renderShelfView(shell: HTMLElement): void {
+    // Header
+    const header = el('header', 'manga-topbar');
+    const titleWrap = el('div', 'manga-topbar-title');
+    titleWrap.appendChild(el('h1', 'manga-h1', t('漫画书架')));
+    header.appendChild(titleWrap);
+
+    const actions = el('div', 'manga-topbar-actions');
+    const refreshWrap = el('div');
+    const refreshBtn = mountButton(refreshWrap, {
+      label: this.refreshing ? t('刷新中…') : t('刷新'),
+      size: 'sm',
+      variant: 'ghost',
+      disabled: this.refreshing,
+      onClick: () => {
+        if (this.refreshing) return;
+        this.refreshing = true;
+        this.render();
+        void this.callbacks.onRefresh().finally(() => {
+          this.refreshing = false;
+          if (!this.disposed) this.render();
+        });
+      },
+    });
+    this.disposables.push(refreshBtn);
+    actions.appendChild(refreshWrap);
+
+    const settingsWrap = el('div');
+    const settingsBtn = mountButton(settingsWrap, {
+      label: t('书库设置'),
+      size: 'sm',
+      variant: 'outline',
+      onClick: () => {
+        this.showSettings = true;
+        this.settingsError = null;
+        this.render();
+      },
+    });
+    this.disposables.push(settingsBtn);
+    actions.appendChild(settingsWrap);
+    header.appendChild(actions);
+    shell.appendChild(header);
+
+    const body = el('div', 'manga-scroll-body');
+    shell.appendChild(body);
+
+    // Warnings (offline roots, unsupported formats, missing poppler)
+    this.renderNotices(body);
+
+    // Empty library onboarding
+    if (this.data.roots.length === 0) {
+      const emptyBox = el('div', 'manga-empty-wrap');
+      const empty = mountEmpty(emptyBox, {
+        title: t('还没有添加漫画目录'),
+        body: t('添加宿主机上的漫画文件夹（支持图片目录、CBZ、CBR、PDF），电脑和手机均可直接阅读。'),
+        action: {
+          label: t('添加漫画目录'),
+          onClick: () => {
+            this.showSettings = true;
+            this.settingsError = null;
+            this.render();
+          },
+        },
+      });
+      this.disposables.push(empty);
+      body.appendChild(emptyBox);
+      return;
+    }
+
+    // Search & filter bar
+    const controls = el('div', 'manga-shelf-controls');
+    const searchSlot = el('div', 'manga-search-slot');
+    const searchField = mountSearchField(searchSlot, {
+      value: this.searchQuery,
+      placeholder: t('搜索漫画名或路径…'),
+      onChange: (val) => {
+        this.searchQuery = val;
+        searchField.update({ value: val });
+        this.renderShelfGridOnly(gridHost);
+      },
+    });
+    this.disposables.push(searchField);
+    controls.appendChild(searchSlot);
+
+    const filterRow = el('div', 'manga-filter-row');
+    const favWrap = el('div');
+    const favBtn = mountButton(favWrap, {
+      label: this.favoritesOnly ? `★ ${t('收藏')}` : t('全部'),
+      size: 'sm',
+      variant: this.favoritesOnly ? 'default' : 'outline',
+      onClick: () => {
+        this.favoritesOnly = !this.favoritesOnly;
+        this.render();
+      },
+    });
+    this.disposables.push(favBtn);
+    filterRow.appendChild(favWrap);
+
+    const sortSlot = el('div', 'manga-sort-slot');
+    const sortSelect = mountSelect(sortSlot, {
+      value: this.sortBy,
+      options: [
+        { id: 'recent', label: t('最近阅读') },
+        { id: 'title', label: t('名称') },
+        { id: 'updated', label: t('最近更新') },
+      ],
+      onChange: (val) => {
+        this.sortBy = val as SortKey;
+        sortSelect.update({ value: val });
+        this.renderShelfGridOnly(gridHost);
+      },
+    });
+    this.disposables.push(sortSelect);
+    filterRow.appendChild(sortSlot);
+    controls.appendChild(filterRow);
+    body.appendChild(controls);
+
+    // Continue reading strip (hidden when searching)
+    if (this.data.recent.length > 0 && !this.searchQuery.trim() && !this.favoritesOnly) {
+      const recentSection = el('section', 'manga-section');
+      recentSection.appendChild(el('h2', 'manga-section-title', t('继续阅读')));
+      const recentList = el('div', 'manga-recent-list');
+      for (const book of this.data.recent.slice(0, 3)) {
+        recentList.appendChild(this.createRecentCard(book));
+      }
+      recentSection.appendChild(recentList);
+      body.appendChild(recentSection);
+    }
+
+    // Main comic grid
+    const gridSection = el('section', 'manga-section');
+    gridSection.appendChild(el('h2', 'manga-section-title', t('全部漫画')));
+    const gridHost = el('div');
+    gridSection.appendChild(gridHost);
+    body.appendChild(gridSection);
+
+    this.renderShelfGridOnly(gridHost);
+  }
+
+  private renderNotices(container: HTMLElement): void {
+    const notices = el('div', 'manga-notices');
+    let hasNotice = false;
+
+    for (const warning of this.data.warnings) {
+      hasNotice = true;
+      const host = el('div');
+      const banner = mountBanner(host, {
+        tone: 'warning',
+        title: warning.message,
+      });
+      this.disposables.push(banner);
+      notices.appendChild(host);
+    }
+
+    if (
+      !this.data.capabilities.pdf &&
+      this.data.books.some((b) => b.formats.includes('pdf'))
+    ) {
+      hasNotice = true;
+      const host = el('div');
+      const banner = mountBanner(host, {
+        tone: 'warning',
+        title: t('未检测到 Poppler（pdfinfo/pdftoppm），PDF 漫画需在宿主机安装 poppler 后阅读'),
+      });
+      this.disposables.push(banner);
+      notices.appendChild(host);
+    }
+
+    if (this.data.unsupportedCount > 0) {
+      hasNotice = true;
+      const note = el(
+        'p',
+        'ext-notice',
+        t('检测到 {count} 个暂不支持的格式文件（如 .cb7 / .epub）', {
+          count: this.data.unsupportedCount,
+        }),
+      );
+      notices.appendChild(note);
+    }
+
+    if (hasNotice) {
+      container.appendChild(notices);
+    }
+  }
+
+  private ensureCoverObserver(): IntersectionObserver {
+    if (this.coverObserver) return this.coverObserver;
+    this.coverObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const img = entry.target as HTMLImageElement;
+          const bookId = img.dataset.bookId;
+          const sig = img.dataset.coverSig;
+          if (!bookId || !sig || img.dataset.loaded === '1') continue;
+          img.dataset.loaded = '1';
+          this.coverObserver?.unobserve(img);
+          void this.client
+            .loadCover(bookId, sig, 360)
+            .then((asset) => {
+              if (this.disposed || !img.isConnected) return;
+              img.src = asset.url;
+              img.classList.add('is-loaded');
+            })
+            .catch(() => {
+              img.dataset.loaded = 'err';
+            });
+        }
+      },
+      { rootMargin: '180px 0px' },
+    );
+    return this.coverObserver;
+  }
+
+  private attachLazyCover(book: BookSummary, className: string): HTMLElement {
+    const wrap = el('div', className);
+    const placeholder = el('span', 'manga-cover-fallback', book.title.slice(0, 2));
+    wrap.appendChild(placeholder);
+    if (book.hasCover) {
+      const img = el('img', 'manga-cover-img');
+      img.alt = book.title;
+      img.decoding = 'async';
+      img.dataset.bookId = book.id;
+      img.dataset.coverSig = book.coverSignature;
+      wrap.appendChild(img);
+      this.ensureCoverObserver().observe(img);
+    }
+    return wrap;
+  }
+
+  private createRecentCard(book: BookSummary): HTMLElement {
+    const card = el('button', 'manga-recent-card');
+    card.type = 'button';
+    card.addEventListener('click', () => this.callbacks.onContinueBook(book));
+
+    card.appendChild(this.attachLazyCover(book, 'manga-recent-thumb'));
+
+    const info = el('div', 'manga-recent-info');
+    info.appendChild(el('div', 'manga-card-title', book.title));
+    const prog = book.progress;
+    const subParts: string[] = [];
+    if (prog?.chapterTitle && prog.chapterTitle !== book.title) {
+      subParts.push(prog.chapterTitle);
+    }
+    if (prog?.position.kind === 'pages' && prog.position.totalPages > 0) {
+      subParts.push(
+        t('第 {page}/{total} 页', {
+          page: prog.position.pageIndex + 1,
+          total: prog.position.totalPages,
+        }),
+      );
+    }
+    info.appendChild(el('div', 'manga-card-sub', subParts.join(' · ') || t('继续阅读')));
+
+    if (prog?.position.kind === 'pages' && prog.position.totalPages > 0) {
+      const pct = Math.min(
+        100,
+        Math.round(((prog.position.pageIndex + 1) / prog.position.totalPages) * 100),
+      );
+      const track = el('div', 'manga-progress-track');
+      const bar = el('div', 'manga-progress-fill');
+      bar.style.width = `${pct}%`;
+      track.appendChild(bar);
+      info.appendChild(track);
+    }
+
+    card.appendChild(info);
+    return card;
+  }
+
+  private renderShelfGridOnly(host: HTMLElement): void {
+    host.replaceChildren();
+    const books = this.filteredBooks();
+    if (books.length === 0) {
+      const box = el('div', 'manga-empty-wrap');
+      const empty = mountEmpty(box, {
+        title: t('没有匹配的漫画'),
+        action:
+          this.searchQuery || this.favoritesOnly
+            ? {
+                label: t('清除筛选'),
+                onClick: () => {
+                  this.searchQuery = '';
+                  this.favoritesOnly = false;
+                  this.render();
+                },
+              }
+            : undefined,
+      });
+      this.disposables.push(empty);
+      host.appendChild(box);
+      return;
+    }
+
+    const grid = el('div', 'manga-book-grid');
+    for (const book of books) {
+      grid.appendChild(this.createBookCard(book));
+    }
+    host.appendChild(grid);
+  }
+
+  private createBookCard(book: BookSummary): HTMLElement {
+    const card = el('div', 'manga-book-card');
+
+    const openBtn = el('button', 'manga-book-open');
+    openBtn.type = 'button';
+    openBtn.addEventListener('click', () => this.callbacks.onOpenBook(book));
+
+    const coverBox = this.attachLazyCover(book, 'manga-book-cover');
+    const badgeRow = el('div', 'manga-cover-badges');
+    for (const fmt of book.formats.slice(0, 2)) {
+      badgeRow.appendChild(el('span', 'manga-format-pill', FORMAT_LABELS[fmt]));
+    }
+    coverBox.appendChild(badgeRow);
+
+    if (book.progress?.position.kind === 'pages' && book.progress.position.totalPages > 0) {
+      const pct = Math.min(
+        100,
+        Math.round(
+          ((book.progress.position.pageIndex + 1) / book.progress.position.totalPages) * 100,
+        ),
+      );
+      const barWrap = el('div', 'manga-cover-progress');
+      const fill = el('div', 'manga-cover-progress-fill');
+      fill.style.width = `${pct}%`;
+      barWrap.appendChild(fill);
+      coverBox.appendChild(barWrap);
+    }
+
+    openBtn.appendChild(coverBox);
+
+    const meta = el('div', 'manga-book-meta');
+    meta.appendChild(el('div', 'manga-card-title', book.title));
+    const sub =
+      book.chapterCount > 1
+        ? t('{count} 话', { count: book.chapterCount })
+        : book.pageCount !== null
+          ? t('{count} 页', { count: book.pageCount })
+          : FORMAT_LABELS[book.formats[0] ?? 'folder'];
+    meta.appendChild(el('div', 'manga-card-sub', sub));
+    openBtn.appendChild(meta);
+    card.appendChild(openBtn);
+
+    const favBtn = el('button', `manga-fav-btn${book.favorite ? ' is-fav' : ''}`, book.favorite ? '★' : '☆');
+    favBtn.type = 'button';
+    favBtn.setAttribute('aria-label', t('收藏'));
+    favBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onToggleFavorite(book);
+    });
+    card.appendChild(favBtn);
+
+    return card;
+  }
+
+  private renderSettingsView(shell: HTMLElement): void {
+    const header = el('header', 'manga-topbar');
+    const backWrap = el('div');
+    const backBtn = mountButton(backWrap, {
+      label: `← ${t('返回')}`,
+      size: 'sm',
+      variant: 'ghost',
+      onClick: () => {
+        this.showSettings = false;
+        this.browserState = null;
+        this.confirmingRemoveId = null;
+        this.render();
+      },
+    });
+    this.disposables.push(backBtn);
+    header.appendChild(backWrap);
+    header.appendChild(el('h1', 'manga-h1', t('书库与缓存管理')));
+    shell.appendChild(header);
+
+    const body = el('div', 'manga-scroll-body manga-settings-body');
+    shell.appendChild(body);
+
+    if (this.settingsError) {
+      const errWrap = el('div');
+      const banner = mountBanner(errWrap, { tone: 'error', title: this.settingsError });
+      this.disposables.push(banner);
+      body.appendChild(errWrap);
+    }
+
+    // Add root section
+    const addSec = el('section', 'manga-panel-card');
+    addSec.appendChild(el('h2', 'manga-section-title', t('添加漫画目录')));
+
+    const pathWrap = el('div');
+    const pathField = mountTextField(pathWrap, {
+      label: t('目录路径（支持 ~/ 开头）'),
+      placeholder: t('例如 ~/Comics 或 /Volumes/Manga'),
+      value: this.pathDraft,
+      mono: true,
+      onChange: (val) => {
+        this.pathDraft = val;
+        pathField.update({ value: val });
+      },
+    });
+    this.disposables.push(pathField);
+    addSec.appendChild(pathWrap);
+
+    const labelWrap = el('div');
+    const labelField = mountTextField(labelWrap, {
+      label: t('显示名称（可选）'),
+      value: this.labelDraft,
+      onChange: (val) => {
+        this.labelDraft = val;
+        labelField.update({ value: val });
+      },
+    });
+    this.disposables.push(labelField);
+    addSec.appendChild(labelWrap);
+
+    const addActions = el('div', 'ext-actions');
+    const submitWrap = el('div');
+    const submitBtn = mountButton(submitWrap, {
+      label: this.addingRoot ? t('添加中…') : t('添加'),
+      size: 'sm',
+      disabled: this.addingRoot,
+      onClick: () => {
+        void this.handleAddRoot();
+      },
+    });
+    this.disposables.push(submitBtn);
+    addActions.appendChild(submitWrap);
+
+    const browseWrap = el('div');
+    const browseBtn = mountButton(browseWrap, {
+      label: t('浏览目录'),
+      size: 'sm',
+      variant: 'outline',
+      disabled: this.browserLoading,
+      onClick: () => {
+        void this.openDirectoryBrowser(this.pathDraft.trim() || undefined);
+      },
+    });
+    this.disposables.push(browseBtn);
+    addActions.appendChild(browseWrap);
+    addSec.appendChild(addActions);
+
+    // Inline server directory browser
+    if (this.browserState || this.browserLoading || this.browserError) {
+      addSec.appendChild(this.renderFolderBrowser());
+    }
+
+    body.appendChild(addSec);
+
+    // Configured roots list
+    const rootsSec = el('section', 'manga-panel-card');
+    rootsSec.appendChild(el('h2', 'manga-section-title', t('已添加的漫画根目录')));
+    rootsSec.appendChild(
+      el('p', 'ext-muted', t('仅从书库列表移除，绝不删除磁盘上的任何漫画文件。')),
+    );
+
+    if (this.data.roots.length === 0) {
+      rootsSec.appendChild(el('p', 'ext-muted', t('还没有添加漫画目录')));
+    } else {
+      const list = el('div', 'manga-root-list');
+      for (const root of this.data.roots) {
+        const row = el('div', 'manga-root-row');
+        const info = el('div', 'manga-root-info');
+        info.appendChild(el('div', 'manga-root-label', root.label));
+        info.appendChild(el('div', 'manga-root-path', root.path));
+        row.appendChild(info);
+
+        const rowActions = el('div', 'ext-actions');
+        if (this.confirmingRemoveId === root.id) {
+          const confirmWrap = el('div');
+          const confirmBtn = mountButton(confirmWrap, {
+            label: t('确认移除'),
+            size: 'xs',
+            variant: 'destructive',
+            onClick: () => {
+              void this.handleRemoveRoot(root.id);
+            },
+          });
+          this.disposables.push(confirmBtn);
+          rowActions.appendChild(confirmWrap);
+
+          const cancelWrap = el('div');
+          const cancelBtn = mountButton(cancelWrap, {
+            label: t('取消'),
+            size: 'xs',
+            variant: 'ghost',
+            onClick: () => {
+              this.confirmingRemoveId = null;
+              this.render();
+            },
+          });
+          this.disposables.push(cancelBtn);
+          rowActions.appendChild(cancelWrap);
+        } else {
+          const rmWrap = el('div');
+          const rmBtn = mountButton(rmWrap, {
+            label: t('移除'),
+            size: 'xs',
+            variant: 'outline',
+            onClick: () => {
+              this.confirmingRemoveId = root.id;
+              this.render();
+            },
+          });
+          this.disposables.push(rmBtn);
+          rowActions.appendChild(rmWrap);
+        }
+        row.appendChild(rowActions);
+        list.appendChild(row);
+      }
+      rootsSec.appendChild(list);
+    }
+    body.appendChild(rootsSec);
+
+    // Capabilities & Cache section
+    const capSec = el('section', 'manga-panel-card');
+    capSec.appendChild(el('h2', 'manga-section-title', t('格式与 Tailscale 优化能力')));
+
+    const capRow = el('div', 'manga-cap-pills');
+    capRow.appendChild(el('span', 'manga-cap-pill is-ok', 'CBZ / ZIP ✓'));
+    capRow.appendChild(el('span', 'manga-cap-pill is-ok', 'CBR (RAR4/5 WASM) ✓'));
+    capRow.appendChild(
+      el(
+        'span',
+        `manga-cap-pill ${this.data.capabilities.pdf ? 'is-ok' : 'is-warn'}`,
+        this.data.capabilities.pdf ? 'PDF (Poppler) ✓' : 'PDF (Poppler ✗)',
+      ),
+    );
+    const optText =
+      this.data.capabilities.imageOptimizer === 'cwebp'
+        ? t('图像压缩：cwebp (WebP 省流)')
+        : this.data.capabilities.imageOptimizer === 'sips'
+          ? t('图像压缩：sips (JPEG 省流)')
+          : t('图像压缩：未检测到编码器（原图直出）');
+    capRow.appendChild(
+      el(
+        'span',
+        `manga-cap-pill ${this.data.capabilities.imageOptimizer !== 'none' ? 'is-ok' : 'is-warn'}`,
+        optText,
+      ),
+    );
+    capSec.appendChild(capRow);
+
+    const stats = this.data.cacheStats;
+    const statsGrid = el('div', 'manga-cache-grid');
+    statsGrid.appendChild(this.createStatCell(t('封面缓存'), formatBytes(stats.thumbsBytes)));
+    statsGrid.appendChild(this.createStatCell(t('页面缓存'), formatBytes(stats.pagesBytes)));
+    statsGrid.appendChild(this.createStatCell(t('CBR 缓存'), formatBytes(stats.cbrBytes)));
+    capSec.appendChild(statsGrid);
+
+    const clearWrap = el('div', 'ext-actions');
+    const clearBtn = mountButton(clearWrap, {
+      label: this.clearingCache ? t('清理中…') : t('清空全部缓存'),
+      size: 'sm',
+      variant: 'outline',
+      disabled: this.clearingCache,
+      onClick: () => {
+        void this.handleClearCache();
+      },
+    });
+    this.disposables.push(clearBtn);
+    capSec.appendChild(clearWrap);
+    body.appendChild(capSec);
+  }
+
+  private createStatCell(label: string, value: string): HTMLElement {
+    const cell = el('div', 'manga-cache-cell');
+    cell.appendChild(el('span', 'ext-muted', label));
+    cell.appendChild(el('strong', 'manga-cache-value', value));
+    return cell;
+  }
+
+  private renderFolderBrowser(): HTMLElement {
+    const box = el('div', 'manga-browser-box');
+    const head = el('div', 'manga-browser-head');
+    head.appendChild(el('strong', '', t('选择漫画根目录')));
+    const closeBtn = el('button', 'manga-inline-link', t('关闭'));
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      this.browserState = null;
+      this.browserError = null;
+      this.render();
+    });
+    head.appendChild(closeBtn);
+    box.appendChild(head);
+
+    if (this.browserError) {
+      box.appendChild(el('p', 'ext-notice', this.browserError));
+    }
+
+    if (this.browserState) {
+      box.appendChild(el('div', 'manga-browser-path', this.browserState.currentPath));
+
+      const bar = el('div', 'ext-actions');
+      if (this.browserState.parentPath) {
+        const upWrap = el('div');
+        const upBtn = mountButton(upWrap, {
+          label: `↑ ${t('上级目录')}`,
+          size: 'xs',
+          variant: 'outline',
+          onClick: () => {
+            if (this.browserState?.parentPath) {
+              void this.openDirectoryBrowser(this.browserState.parentPath);
+            }
+          },
+        });
+        this.disposables.push(upBtn);
+        bar.appendChild(upWrap);
+      }
+
+      const pickWrap = el('div');
+      const pickBtn = mountButton(pickWrap, {
+        label: t('选择当前目录'),
+        size: 'xs',
+        onClick: () => {
+          if (!this.browserState) return;
+          this.pathDraft = this.browserState.currentPath;
+          this.browserState = null;
+          this.render();
+        },
+      });
+      this.disposables.push(pickBtn);
+      bar.appendChild(pickWrap);
+      box.appendChild(bar);
+
+      if (this.browserState.dirs.length === 0) {
+        box.appendChild(el('p', 'ext-muted', t('该目录下没有子文件夹')));
+      } else {
+        const list = el('div', 'manga-browser-list');
+        for (const dir of this.browserState.dirs) {
+          const item = el('button', 'manga-browser-item');
+          item.type = 'button';
+          item.disabled = !dir.readable;
+          item.appendChild(el('span', 'manga-browser-name', `📁 ${dir.name}`));
+          if (!dir.readable) {
+            item.appendChild(el('span', 'ext-muted', t('无读取权限')));
+          }
+          item.addEventListener('click', () => {
+            void this.openDirectoryBrowser(dir.path);
+          });
+          list.appendChild(item);
+        }
+        box.appendChild(list);
+      }
+    }
+
+    return box;
+  }
+
+  private async openDirectoryBrowser(targetPath?: string): Promise<void> {
+    this.browserLoading = true;
+    this.browserError = null;
+    this.render();
+    try {
+      this.browserState = await this.client.browse(targetPath);
+    } catch (err) {
+      this.browserError = err instanceof Error ? err.message : t('未知错误');
+    } finally {
+      this.browserLoading = false;
+      if (!this.disposed) this.render();
+    }
+  }
+
+  private async handleAddRoot(): Promise<void> {
+    const dirPath = this.pathDraft.trim();
+    if (!dirPath) {
+      this.settingsError = t('目录路径（支持 ~/ 开头）');
+      this.render();
+      return;
+    }
+    this.addingRoot = true;
+    this.settingsError = null;
+    this.render();
+    try {
+      const res = await this.client.addRoot(dirPath, this.labelDraft.trim() || undefined);
+      this.pathDraft = '';
+      this.labelDraft = '';
+      this.browserState = null;
+      this.data = res.bootstrap;
+      this.callbacks.onBootstrapReplaced(res.bootstrap);
+      this.callbacks.onToast('success', `${t('添加')}: ${res.root.label}`);
+    } catch (err) {
+      this.settingsError = err instanceof Error ? err.message : t('未知错误');
+    } finally {
+      this.addingRoot = false;
+      if (!this.disposed) this.render();
+    }
+  }
+
+  private async handleRemoveRoot(id: string): Promise<void> {
+    this.settingsError = null;
+    try {
+      const res = await this.client.removeRoot(id);
+      this.confirmingRemoveId = null;
+      this.data = res.bootstrap;
+      this.callbacks.onBootstrapReplaced(res.bootstrap);
+    } catch (err) {
+      this.settingsError = err instanceof Error ? err.message : t('未知错误');
+    } finally {
+      if (!this.disposed) this.render();
+    }
+  }
+
+  private async handleClearCache(): Promise<void> {
+    this.clearingCache = true;
+    this.render();
+    try {
+      const res = await this.client.clearCache('all');
+      this.data = { ...this.data, cacheStats: res.cacheStats };
+      this.callbacks.onBootstrapReplaced(this.data);
+      this.callbacks.onToast('success', t('缓存已清理'));
+    } catch (err) {
+      this.settingsError = err instanceof Error ? err.message : t('未知错误');
+    } finally {
+      this.clearingCache = false;
+      if (!this.disposed) this.render();
+    }
+  }
+}

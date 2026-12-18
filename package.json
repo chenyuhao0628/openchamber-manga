@@ -1,0 +1,60 @@
+{
+  "name": "openchamber-manga",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenChamber 本地漫画阅读扩展：支持桌面侧栏、手机工作区抽屉与全屏阅读，兼容图片目录、CBZ、CBR、PDF 与 Tailscale 省流优化。",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.10.0"
+    },
+    "contributes": {
+      "panel": {
+        "id": "manga-reader",
+        "name": "漫画",
+        "icon": "icon.svg",
+        "entry": "panel/index.html",
+        "mobile": true
+      },
+      "page": {
+        "entry": "panel/index.html",
+        "title": "漫画",
+        "mobile": true
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "permissions": {
+          "exec": [
+            "pdfinfo",
+            "pdftoppm",
+            "cwebp",
+            "sips"
+          ]
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "preview": "node --experimental-strip-types scripts/preview.mjs",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "node --experimental-strip-types --test tests/*.test.*"
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "^2.10.0",
+    "@types/node": "^22.20.5",
+    "esbuild": "^0.25.0",
+    "node-unrar-js": "^2.0.2",
+    "typescript": "^5.6.0"
+  },
+  "files": [
+    "icon.svg",
+    "panel/",
+    "service/",
+    "README.md"
+  ]
+}
