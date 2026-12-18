@@ -42,7 +42,7 @@ import {
   type ResolvedTools,
 } from '../core/tools.ts';
 
-export const SERVICE_VERSION = '0.1.0';
+export const SERVICE_VERSION = '0.2.0';
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const VALID_QUALITIES = new Set<QualityPreset>(['saver', 'balanced', 'original']);
 const VALID_MODES = new Set<ReadingMode>(['strip', 'paged']);
@@ -197,11 +197,14 @@ function toBookSummary(
   return {
     id: book.id,
     rootId: book.rootId,
+    rootLabel: book.rootLabel,
     kind: book.kind,
     title: book.title,
     relativePath: book.relativePath,
+    folderPath: book.folderPath,
     formats: book.formats,
     chapterCount: book.chapters.length,
+    chapterTitles: book.chapters.slice(0, 200).map((c) => c.title),
     pageCount: knownPages,
     updatedAt: book.updatedAt,
     hasCover: book.chapters.length > 0 || book.coverFilePath !== null,
@@ -316,6 +319,7 @@ export function createMangaService(options: MangaServiceOptions): MangaServiceIn
       roots,
       books,
       recent,
+      subdirectories: scan.subdirectories,
       preferences,
       capabilities: buildCapabilities(tools),
       cacheStats,

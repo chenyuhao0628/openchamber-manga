@@ -57,6 +57,7 @@ test('bundled service/main.js end-to-end: auth, browse, roots, CBZ/CBR/PDF, Tail
   const dataDir = path.join(workDir, 'data');
   const comicsDir = path.join(homeDir, 'Comics');
   await mkdir(path.join(comicsDir, 'MultiFormatBook'), { recursive: true });
+  await mkdir(path.join(comicsDir, 'SubCategory', 'DeepAuthor', 'NestedPdfComic'), { recursive: true });
   await mkdir(dataDir, { recursive: true });
 
   const bigPage = makePng(1600, 1100, 21);
@@ -85,6 +86,10 @@ test('bundled service/main.js end-to-end: auth, browse, roots, CBZ/CBR/PDF, Tail
       { width: 420, height: 600 },
       { width: 420, height: 600 },
     ]),
+  );
+  await writeFile(
+    path.join(comicsDir, 'SubCategory', 'DeepAuthor', 'NestedPdfComic', 'Episode01.pdf'),
+    makePdfBuffer([{ width: 420, height: 600 }]),
   );
 
   const port = await getFreePort();
@@ -142,10 +147,17 @@ test('bundled service/main.js end-to-end: auth, browse, roots, CBZ/CBR/PDF, Tail
     });
     assert.equal(addRes.status, 200);
     const added = (await addRes.json()) as { root: { id: string }; bootstrap: BootstrapPayload };
-    assert.equal(added.bootstrap.books.length, 1);
-    const book = added.bootstrap.books[0];
-    assert.equal(book.title, 'MultiFormatBook');
+    assert.equal(added.bootstrap.books.length, 2);
+    const book = added.bootstrap.books.find((b) => b.title === 'MultiFormatBook')!;
+    assert.ok(book);
     assert.equal(book.chapterCount, 3);
+    const nestedBook = added.bootstrap.books.find((b) => b.title === 'NestedPdfComic')!;
+    assert.ok(nestedBook);
+    assert.equal(nestedBook.folderPath, 'SubCategory/DeepAuthor');
+    assert.deepEqual(nestedBook.formats, ['pdf']);
+    assert.deepEqual(nestedBook.chapterTitles, ['Episode01']);
+    assert.ok(added.bootstrap.subdirectories.some((s) => s.path === 'SubCategory' && s.pdfCount === 1));
+    assert.ok(added.bootstrap.subdirectories.some((s) => s.path === 'SubCategory/DeepAuthor' && s.pdfCount === 1));
 
     // 5. Cover thumbnail endpoint (binary + base64 fallback)
     const coverRes = await fetch(`${base}/api/cover?bookId=${book.id}&w=360`, { headers: auth });

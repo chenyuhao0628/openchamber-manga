@@ -17,11 +17,14 @@ export interface LibraryRoot {
 export interface BookSummary {
   id: string;
   rootId: string;
+  rootLabel: string;
   kind: BookKind;
   title: string;
   relativePath: string;
+  folderPath: string;
   formats: ChapterFormat[];
   chapterCount: number;
+  chapterTitles: string[];
   pageCount: number | null;
   updatedAt: number;
   hasCover: boolean;
@@ -29,6 +32,15 @@ export interface BookSummary {
   favorite: boolean;
   progress: BookProgress | null;
   bookPrefs: BookPreferences;
+}
+
+export interface SubdirectorySummary {
+  key: string;
+  rootId: string;
+  rootLabel: string;
+  path: string;
+  bookCount: number;
+  pdfCount: number;
 }
 
 export interface ChapterSummary {
@@ -122,6 +134,7 @@ export interface BootstrapPayload {
   roots: LibraryRoot[];
   books: BookSummary[];
   recent: BookSummary[];
+  subdirectories: SubdirectorySummary[];
   preferences: GlobalPreferences;
   capabilities: ServiceCapabilities;
   cacheStats: CacheStats;
@@ -134,6 +147,9 @@ export interface BrowseDirEntry {
   name: string;
   path: string;
   readable: boolean;
+  pdfCount?: number;
+  archiveCount?: number;
+  subDirCount?: number;
 }
 
 export interface BrowseDirPayload {

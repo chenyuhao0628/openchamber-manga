@@ -114,6 +114,40 @@
   width: 100%;
 }
 
+.manga-format-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.manga-fmt-chip {
+  min-height: 28px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--oc-border);
+  background: var(--manga-surface-subtle);
+  color: var(--oc-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.manga-fmt-chip:hover {
+  color: var(--oc-fg);
+  border-color: color-mix(in srgb, var(--oc-primary) 50%, var(--oc-border));
+}
+
+.manga-fmt-chip.is-active {
+  background: var(--oc-primary);
+  border-color: transparent;
+  color: var(--oc-primary-foreground, #fff);
+}
+
+.manga-subdir-slot {
+  width: 100%;
+}
+
 .manga-filter-row {
   display: flex;
   align-items: center;
@@ -380,6 +414,22 @@
   white-space: nowrap;
 }
 
+.manga-card-folder {
+  font-size: 10.5px;
+  color: var(--oc-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manga-card-match {
+  font-size: 10.5px;
+  color: var(--oc-primary-text, var(--oc-primary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Settings & folder browser */
 .manga-settings-body {
   gap: 12px;
@@ -500,6 +550,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.manga-browser-hint {
+  font-size: 11px;
+  color: var(--oc-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .manga-cap-pills {

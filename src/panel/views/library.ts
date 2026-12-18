@@ -15,6 +15,13 @@ import type {
 } from '../../shared/types.ts';
 import type { MangaClient } from '../client.ts';
 import { t } from '../i18n.ts';
+import {
+  countBooksByFormat,
+  filterAndSortBooks,
+  type FilteredBookMatch,
+  type FormatFilter,
+  type SortKey,
+} from '../library-filter.ts';
 
 type Disposable = { dispose: () => void };
 
@@ -26,8 +33,6 @@ export interface LibraryViewCallbacks {
   onBootstrapReplaced: (next: BootstrapPayload) => void;
   onToast: (kind: 'info' | 'success' | 'error', message: string) => void;
 }
-
-type SortKey = 'recent' | 'title' | 'updated';
 
 const FORMAT_LABELS: Record<ChapterFormat, string> = {
   folder: 'DIR',
@@ -55,6 +60,8 @@ export class LibraryView {
 
   private searchQuery = '';
   private favoritesOnly = false;
+  private formatFilter: FormatFilter = 'all';
+  private subdirectoryKey = '';
   private sortBy: SortKey = 'recent';
   private showSettings = false;
   private refreshing = false;
@@ -113,30 +120,23 @@ export class LibraryView {
     this.root.replaceChildren();
   }
 
-  private filteredBooks(): BookSummary[] {
-    const query = this.searchQuery.trim().toLowerCase();
-    const list = this.data.books.filter((book) => {
-      if (this.favoritesOnly && !book.favorite) return false;
-      if (!query) return true;
-      return (
-        book.title.toLowerCase().includes(query) ||
-        book.relativePath.toLowerCase().includes(query)
-      );
+  private filteredMatches(): FilteredBookMatch[] {
+    return filterAndSortBooks(this.data.books, {
+      query: this.searchQuery,
+      favoritesOnly: this.favoritesOnly,
+      format: this.formatFilter,
+      subdirectoryKey: this.subdirectoryKey,
+      sortBy: this.sortBy,
     });
+  }
 
-    list.sort((a, b) => {
-      if (this.sortBy === 'recent') {
-        const aTime = a.progress?.updatedAt ?? 0;
-        const bTime = b.progress?.updatedAt ?? 0;
-        if (aTime !== bTime) return bTime - aTime;
-        return b.updatedAt - a.updatedAt;
-      }
-      if (this.sortBy === 'updated') {
-        if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
-      }
-      return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
-    });
-    return list;
+  private hasActiveFilters(): boolean {
+    return Boolean(
+      this.searchQuery.trim() ||
+        this.favoritesOnly ||
+        this.formatFilter !== 'all' ||
+        this.subdirectoryKey,
+    );
   }
 
   private render(): void {
@@ -239,6 +239,69 @@ export class LibraryView {
     this.disposables.push(searchField);
     controls.appendChild(searchSlot);
 
+    // Format filter bar (one-click PDF / CBZ / CBR / Folder matching)
+    const fmtCounts = countBooksByFormat(this.data.books);
+    const fmtRow = el('div', 'manga-format-bar');
+    const fmtEntries: Array<{ id: FormatFilter; label: string; count: number }> = [
+      { id: 'all', label: t('全部格式'), count: fmtCounts.all },
+      { id: 'pdf', label: 'PDF', count: fmtCounts.pdf },
+      { id: 'cbz', label: 'CBZ', count: fmtCounts.cbz },
+      { id: 'cbr', label: 'CBR', count: fmtCounts.cbr },
+      { id: 'folder', label: t('图片目录'), count: fmtCounts.folder },
+    ];
+    for (const item of fmtEntries) {
+      if (item.id !== 'all' && item.id !== 'pdf' && item.count === 0) continue;
+      const chip = el(
+        'button',
+        `manga-fmt-chip${this.formatFilter === item.id ? ' is-active' : ''}`,
+        `${item.label} (${item.count})`,
+      );
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        this.formatFilter = item.id;
+        this.render();
+      });
+      fmtRow.appendChild(chip);
+    }
+    controls.appendChild(fmtRow);
+
+    // Subdirectory lookup selector (searchable across nested folders)
+    if (this.data.subdirectories && this.data.subdirectories.length > 0) {
+      const subSlot = el('div', 'manga-subdir-slot');
+      const multipleRoots = this.data.roots.length > 1;
+      const subOptions = [
+        { id: '', label: `${t('全部目录')} (${this.data.books.length})` },
+        ...this.data.subdirectories.map((sub) => {
+          const dirName = sub.path
+            ? multipleRoots
+              ? `${sub.rootLabel}/${sub.path}`
+              : sub.path
+            : multipleRoots
+              ? `${sub.rootLabel} (${t('根目录')})`
+              : t('根目录');
+          const hint = sub.pdfCount > 0 ? `${sub.bookCount} · ${sub.pdfCount} PDF` : String(sub.bookCount);
+          return { id: sub.key, label: `📁 ${dirName}`, hint };
+        }),
+      ];
+      const validKey = subOptions.some((o) => o.id === this.subdirectoryKey)
+        ? this.subdirectoryKey
+        : '';
+      this.subdirectoryKey = validKey;
+      const subSelect = mountSelect(subSlot, {
+        value: this.subdirectoryKey,
+        options: subOptions,
+        searchable: true,
+        searchPlaceholder: t('按子目录查找…'),
+        onChange: (val) => {
+          this.subdirectoryKey = val;
+          subSelect.update({ value: val });
+          this.render();
+        },
+      });
+      this.disposables.push(subSelect);
+      controls.appendChild(subSlot);
+    }
+
     const filterRow = el('div', 'manga-filter-row');
     const favWrap = el('div');
     const favBtn = mountButton(favWrap, {
@@ -272,8 +335,8 @@ export class LibraryView {
     controls.appendChild(filterRow);
     body.appendChild(controls);
 
-    // Continue reading strip (hidden when searching)
-    if (this.data.recent.length > 0 && !this.searchQuery.trim() && !this.favoritesOnly) {
+    // Continue reading strip (hidden when filtering/searching)
+    if (this.data.recent.length > 0 && !this.hasActiveFilters()) {
       const recentSection = el('section', 'manga-section');
       recentSection.appendChild(el('h2', 'manga-section-title', t('继续阅读')));
       const recentList = el('div', 'manga-recent-list');
@@ -427,22 +490,23 @@ export class LibraryView {
 
   private renderShelfGridOnly(host: HTMLElement): void {
     host.replaceChildren();
-    const books = this.filteredBooks();
-    if (books.length === 0) {
+    const matches = this.filteredMatches();
+    if (matches.length === 0) {
       const box = el('div', 'manga-empty-wrap');
       const empty = mountEmpty(box, {
         title: t('没有匹配的漫画'),
-        action:
-          this.searchQuery || this.favoritesOnly
-            ? {
-                label: t('清除筛选'),
-                onClick: () => {
-                  this.searchQuery = '';
-                  this.favoritesOnly = false;
-                  this.render();
-                },
-              }
-            : undefined,
+        action: this.hasActiveFilters()
+          ? {
+              label: t('清除筛选'),
+              onClick: () => {
+                this.searchQuery = '';
+                this.favoritesOnly = false;
+                this.formatFilter = 'all';
+                this.subdirectoryKey = '';
+                this.render();
+              },
+            }
+          : undefined,
       });
       this.disposables.push(empty);
       host.appendChild(box);
@@ -450,13 +514,13 @@ export class LibraryView {
     }
 
     const grid = el('div', 'manga-book-grid');
-    for (const book of books) {
-      grid.appendChild(this.createBookCard(book));
+    for (const match of matches) {
+      grid.appendChild(this.createBookCard(match.book, match.matchedChapterTitle));
     }
     host.appendChild(grid);
   }
 
-  private createBookCard(book: BookSummary): HTMLElement {
+  private createBookCard(book: BookSummary, matchedChapterTitle: string | null): HTMLElement {
     const card = el('div', 'manga-book-card');
 
     const openBtn = el('button', 'manga-book-open');
@@ -495,6 +559,14 @@ export class LibraryView {
           ? t('{count} 页', { count: book.pageCount })
           : FORMAT_LABELS[book.formats[0] ?? 'folder'];
     meta.appendChild(el('div', 'manga-card-sub', sub));
+    if (book.folderPath) {
+      meta.appendChild(el('div', 'manga-card-folder', `📁 ${book.folderPath}`));
+    }
+    if (matchedChapterTitle) {
+      meta.appendChild(
+        el('div', 'manga-card-match', t('匹配：{name}', { name: matchedChapterTitle })),
+      );
+    }
     openBtn.appendChild(meta);
     card.appendChild(openBtn);
 
@@ -790,6 +862,14 @@ export class LibraryView {
           item.appendChild(el('span', 'manga-browser-name', `📁 ${dir.name}`));
           if (!dir.readable) {
             item.appendChild(el('span', 'ext-muted', t('无读取权限')));
+          } else {
+            const hints: string[] = [];
+            if (dir.pdfCount && dir.pdfCount > 0) hints.push(t('{count} 个 PDF', { count: dir.pdfCount }));
+            if (dir.archiveCount && dir.archiveCount > 0) hints.push(t('{count} 压缩包', { count: dir.archiveCount }));
+            if (dir.subDirCount && dir.subDirCount > 0) hints.push(t('{count} 子目录', { count: dir.subDirCount }));
+            if (hints.length > 0) {
+              item.appendChild(el('span', 'manga-browser-hint', hints.join(' · ')));
+            }
           }
           item.addEventListener('click', () => {
             void this.openDirectoryBrowser(dir.path);

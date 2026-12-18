@@ -4923,12 +4923,33 @@ async function browseDirectory(rawPath, homeDir = os2.homedir()) {
     }
     if (!isDir) continue;
     let readable = true;
+    let pdfCount = 0;
+    let archiveCount = 0;
+    let subDirCount = 0;
     try {
       await access4(full, fsConstants3.R_OK);
+      const children = await readdir(full, { withFileTypes: true }).catch(() => []);
+      for (const ch of children) {
+        if (ch.name.startsWith(".")) continue;
+        if (ch.isDirectory()) {
+          subDirCount += 1;
+        } else {
+          const ext = extLower(ch.name);
+          if (PDF_EXTENSIONS.has(ext)) pdfCount += 1;
+          else if (ARCHIVE_EXTENSIONS.has(ext)) archiveCount += 1;
+        }
+      }
     } catch {
       readable = false;
     }
-    dirs.push({ name: entry.name, path: full, readable });
+    dirs.push({
+      name: entry.name,
+      path: full,
+      readable,
+      pdfCount,
+      archiveCount,
+      subDirCount
+    });
   }
   dirs.sort((a, b) => compareNatural(a.name, b.name));
   const parsedParent = path6.dirname(real);
@@ -5124,8 +5145,9 @@ var CacheManager = class {
 
 // src/core/scanner.ts
 import { createHash as createHash2 } from "node:crypto";
-import { lstat as lstat2, readdir as readdir3, realpath as realpath3, stat as stat7 } from "node:fs/promises";
+import { lstat as lstat2, open as open3, readdir as readdir3, realpath as realpath3, stat as stat7 } from "node:fs/promises";
 import path8 from "node:path";
+var MAX_SCAN_DEPTH = 8;
 function stableId(parts) {
   const hash = createHash2("sha256");
   for (const part of parts) {
@@ -5137,6 +5159,13 @@ function stableId(parts) {
 function stripExt(name) {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(0, dot) : name;
+}
+function joinRel(parentRel, name) {
+  return parentRel ? `${parentRel}/${name}` : name;
+}
+function parentRelOf(relPath) {
+  const idx = relPath.lastIndexOf("/");
+  return idx > 0 ? relPath.slice(0, idx) : "";
 }
 function formatFromFilename(name) {
   const ext = extLower(name);
@@ -5152,6 +5181,24 @@ function isCoverFilename(name) {
 function isSupportedFile(name) {
   const ext = extLower(name);
   return ARCHIVE_EXTENSIONS.has(ext) || PDF_EXTENSIONS.has(ext);
+}
+async function hasPdfMagicHeader(filePath, size) {
+  if (size < 64) return false;
+  let handle;
+  try {
+    handle = await open3(filePath, "r");
+    const buf = Buffer.allocUnsafe(5);
+    const { bytesRead } = await handle.read(buf, 0, 5, 0);
+    return bytesRead === 5 && buf[0] === 37 && // %
+    buf[1] === 80 && // P
+    buf[2] === 68 && // D
+    buf[3] === 70 && // F
+    buf[4] === 45;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => void 0);
+  }
 }
 async function inspectDir(dirPath, rootRealPath, visitedInodes) {
   const result = {
@@ -5217,6 +5264,14 @@ async function inspectDir(dirPath, rootRealPath, visitedInodes) {
         }
       } else if (UNSUPPORTED_BOOK_EXTENSIONS.has(extLower(entry.name))) {
         result.unsupportedCount += 1;
+      } else if (extLower(entry.name) === "" && await hasPdfMagicHeader(realTarget, info.size)) {
+        result.directFiles.push({
+          name: entry.name,
+          fullPath: realTarget,
+          format: "pdf",
+          mtimeMs: info.mtimeMs,
+          size: info.size
+        });
       }
     }
   }
@@ -5225,9 +5280,83 @@ async function inspectDir(dirPath, rootRealPath, visitedInodes) {
   result.subDirs.sort((a, b) => compareNatural(a.name, b.name));
   return result;
 }
+function buildStandaloneFileBook(root, rootRealPath, parentRel, file) {
+  const relPath = joinRel(parentRel, file.name);
+  const bookId = stableId([root.id, relPath]);
+  const chapterId = stableId([bookId, relPath]);
+  const title = stripExt(file.name);
+  return {
+    id: bookId,
+    rootId: root.id,
+    rootLabel: root.label,
+    rootRealPath,
+    kind: "comic",
+    title,
+    relativePath: relPath,
+    folderPath: parentRel,
+    sourcePath: file.fullPath,
+    formats: [file.format],
+    chapters: [
+      {
+        id: chapterId,
+        bookId,
+        rootId: root.id,
+        rootRealPath,
+        title,
+        relativePath: relPath,
+        sourcePath: file.fullPath,
+        format: file.format,
+        contentKind: "pages",
+        pageCount: null,
+        sizeBytes: file.size,
+        mtimeMs: file.mtimeMs,
+        index: 0
+      }
+    ],
+    updatedAt: Math.round(file.mtimeMs),
+    coverFilePath: null,
+    coverSignature: `${file.size}:${Math.round(file.mtimeMs)}`
+  };
+}
+function buildLeafFolderBook(root, rootRealPath, leaf) {
+  const bookId = stableId([root.id, leaf.relPath]);
+  const chapterId = stableId([bookId, leaf.relPath]);
+  return {
+    id: bookId,
+    rootId: root.id,
+    rootLabel: root.label,
+    rootRealPath,
+    kind: "comic",
+    title: leaf.name,
+    relativePath: leaf.relPath,
+    folderPath: parentRelOf(leaf.relPath),
+    sourcePath: leaf.realPath,
+    formats: ["folder"],
+    chapters: [
+      {
+        id: chapterId,
+        bookId,
+        rootId: root.id,
+        rootRealPath,
+        title: leaf.name,
+        relativePath: leaf.relPath,
+        sourcePath: leaf.realPath,
+        format: "folder",
+        contentKind: "pages",
+        pageCount: leaf.images.length,
+        sizeBytes: leaf.totalSize,
+        mtimeMs: leaf.mtimeMs,
+        index: 0,
+        coverImagePath: leaf.cover?.fullPath
+      }
+    ],
+    updatedAt: Math.round(leaf.mtimeMs),
+    coverFilePath: leaf.cover?.fullPath ?? null,
+    coverSignature: leaf.cover ? `${leaf.cover.size}:${Math.round(leaf.cover.mtimeMs)}` : "0"
+  };
+}
 async function scanSingleRoot(root) {
   const warnings = [];
-  const books = [];
   let unsupportedCount = 0;
   let rootRealPath;
   try {
@@ -5240,7 +5369,7 @@ async function scanSingleRoot(root) {
         code: "NOT_A_DIRECTORY",
         message: `\u8DEF\u5F84\u4E0D\u662F\u76EE\u5F55\uFF1A${root.path}`
       });
-      return { books, warnings, unsupportedCount };
+      return { books: [], warnings, unsupportedCount };
     }
   } catch {
     warnings.push({
@@ -5249,109 +5378,138 @@ async function scanSingleRoot(root) {
       code: "ROOT_UNAVAILABLE",
       message: `\u65E0\u6CD5\u8BBF\u95EE\u76EE\u5F55\uFF08\u53EF\u80FD\u5DF2\u65AD\u5F00\u6216\u65E0\u6743\u9650\uFF09\uFF1A${root.path}`
     });
-    return { books, warnings, unsupportedCount };
+    return { books: [], warnings, unsupportedCount };
   }
   const rootStat = await stat7(rootRealPath);
   const visitedInodes = /* @__PURE__ */ new Set([`${rootStat.dev}:${rootStat.ino}`]);
-  const top = await inspectDir(rootRealPath, rootRealPath, visitedInodes);
-  unsupportedCount += top.unsupportedCount;
-  if (top.directImages.length > 0 && top.subDirs.length === 0 && top.directFiles.length === 0) {
-    const bookId = stableId([root.id, "."]);
-    const chapterId = stableId([bookId, "."]);
-    const maxMtime = Math.max(...top.directImages.map((i) => i.mtimeMs), rootStat.mtimeMs);
-    const totalSize = top.directImages.reduce((sum, i) => sum + i.size, 0);
-    const explicitCover = top.directImages.find((img) => isCoverFilename(img.name));
-    const cover = explicitCover ?? top.directImages[0];
-    books.push({
-      id: bookId,
-      rootId: root.id,
-      rootRealPath,
-      kind: "comic",
-      title: root.label || path8.basename(rootRealPath),
-      relativePath: ".",
-      sourcePath: rootRealPath,
-      formats: ["folder"],
-      chapters: [
-        {
-          id: chapterId,
-          bookId,
+  const walkDir = async (dirRealPath, dirName, relPath, dirMtimeMs, depth) => {
+    const inspected = await inspectDir(dirRealPath, rootRealPath, visitedInodes);
+    unsupportedCount += inspected.unsupportedCount;
+    const leafChildren = [];
+    const childBooks = [];
+    if (depth < MAX_SCAN_DEPTH) {
+      for (const sub of inspected.subDirs) {
+        const subRel = joinRel(relPath, sub.name);
+        const child = await walkDir(sub.realPath, sub.name, subRel, sub.mtimeMs, depth + 1);
+        if (child.kind === "leaf-images") {
+          leafChildren.push(child);
+        } else if (child.kind === "books") {
+          childBooks.push(...child.books);
+        }
+      }
+    }
+    const explicitCover = inspected.directImages.find((img) => isCoverFilename(img.name)) ?? null;
+    if (depth === 0) {
+      const books2 = [];
+      if (inspected.directImages.length > 0 && inspected.directFiles.length === 0 && leafChildren.length === 0 && childBooks.length === 0) {
+        const cover = explicitCover ?? inspected.directImages[0] ?? null;
+        const maxMtime = Math.max(...inspected.directImages.map((i) => i.mtimeMs), dirMtimeMs);
+        const totalSize = inspected.directImages.reduce((sum, i) => sum + i.size, 0);
+        const bookId2 = stableId([root.id, "."]);
+        const chapterId = stableId([bookId2, "."]);
+        books2.push({
+          id: bookId2,
           rootId: root.id,
+          rootLabel: root.label,
           rootRealPath,
+          kind: "comic",
           title: root.label || path8.basename(rootRealPath),
           relativePath: ".",
+          folderPath: "",
           sourcePath: rootRealPath,
-          format: "folder",
-          contentKind: "pages",
-          pageCount: top.directImages.length,
-          sizeBytes: totalSize,
-          mtimeMs: maxMtime,
-          index: 0,
-          coverImagePath: cover?.fullPath
-        }
-      ],
-      updatedAt: Math.round(maxMtime),
-      coverFilePath: cover?.fullPath ?? null,
-      coverSignature: cover ? `${cover.size}:${Math.round(cover.mtimeMs)}` : "0"
-    });
-    return { books, warnings, unsupportedCount };
-  }
-  for (const file of top.directFiles) {
-    const relPath = file.name;
+          formats: ["folder"],
+          chapters: [
+            {
+              id: chapterId,
+              bookId: bookId2,
+              rootId: root.id,
+              rootRealPath,
+              title: root.label || path8.basename(rootRealPath),
+              relativePath: ".",
+              sourcePath: rootRealPath,
+              format: "folder",
+              contentKind: "pages",
+              pageCount: inspected.directImages.length,
+              sizeBytes: totalSize,
+              mtimeMs: maxMtime,
+              index: 0,
+              coverImagePath: cover?.fullPath
+            }
+          ],
+          updatedAt: Math.round(maxMtime),
+          coverFilePath: cover?.fullPath ?? null,
+          coverSignature: cover ? `${cover.size}:${Math.round(cover.mtimeMs)}` : "0"
+        });
+        return { kind: "books", books: books2 };
+      }
+      for (const file of inspected.directFiles) {
+        books2.push(buildStandaloneFileBook(root, rootRealPath, "", file));
+      }
+      for (const leaf of leafChildren) {
+        books2.push(buildLeafFolderBook(root, rootRealPath, leaf));
+      }
+      books2.push(...childBooks);
+      return books2.length > 0 ? { kind: "books", books: books2 } : { kind: "empty" };
+    }
+    if (inspected.directImages.length > 0 && inspected.directFiles.length === 0 && leafChildren.length === 0 && childBooks.length === 0) {
+      const cover = explicitCover ?? inspected.directImages[0] ?? null;
+      const maxMtime = Math.max(...inspected.directImages.map((i) => i.mtimeMs), dirMtimeMs);
+      const totalSize = inspected.directImages.reduce((sum, i) => sum + i.size, 0);
+      return {
+        kind: "leaf-images",
+        name: dirName,
+        relPath,
+        realPath: dirRealPath,
+        images: inspected.directImages,
+        cover,
+        mtimeMs: maxMtime,
+        totalSize
+      };
+    }
+    if (childBooks.length > 0) {
+      const books2 = [...childBooks];
+      for (const file of inspected.directFiles) {
+        books2.push(buildStandaloneFileBook(root, rootRealPath, relPath, file));
+      }
+      for (const leaf of leafChildren) {
+        books2.push(buildLeafFolderBook(root, rootRealPath, leaf));
+      }
+      const looseImages = inspected.directImages.filter((img) => !isCoverFilename(img.name));
+      if (looseImages.length > 0) {
+        const cover = explicitCover ?? looseImages[0] ?? null;
+        const maxMtime = Math.max(...looseImages.map((i) => i.mtimeMs), dirMtimeMs);
+        const totalSize = looseImages.reduce((sum, i) => sum + i.size, 0);
+        books2.push(
+          buildLeafFolderBook(root, rootRealPath, {
+            kind: "leaf-images",
+            name: dirName,
+            relPath,
+            realPath: dirRealPath,
+            images: looseImages,
+            cover,
+            mtimeMs: maxMtime,
+            totalSize
+          })
+        );
+      }
+      return { kind: "books", books: books2 };
+    }
+    if (inspected.directFiles.length === 0 && leafChildren.length === 0) {
+      return { kind: "empty" };
+    }
     const bookId = stableId([root.id, relPath]);
-    const chapterId = stableId([bookId, file.name]);
-    const title = stripExt(file.name);
-    books.push({
-      id: bookId,
-      rootId: root.id,
-      rootRealPath,
-      kind: "comic",
-      title,
-      relativePath: relPath,
-      sourcePath: file.fullPath,
-      formats: [file.format],
-      chapters: [
-        {
-          id: chapterId,
-          bookId,
-          rootId: root.id,
-          rootRealPath,
-          title,
-          relativePath: relPath,
-          sourcePath: file.fullPath,
-          format: file.format,
-          contentKind: "pages",
-          pageCount: null,
-          sizeBytes: file.size,
-          mtimeMs: file.mtimeMs,
-          index: 0
-        }
-      ],
-      updatedAt: Math.round(file.mtimeMs),
-      coverFilePath: null,
-      coverSignature: `${file.size}:${Math.round(file.mtimeMs)}`
-    });
-  }
-  for (const sub of top.subDirs) {
-    const level1 = await inspectDir(sub.realPath, rootRealPath, visitedInodes);
-    unsupportedCount += level1.unsupportedCount;
-    const bookId = stableId([root.id, sub.name]);
     const chapters = [];
     const formats = /* @__PURE__ */ new Set();
-    let explicitCover = null;
-    const coverCandidate = level1.directImages.find((img) => isCoverFilename(img.name));
-    if (coverCandidate) {
-      explicitCover = coverCandidate;
-    }
-    for (const file of level1.directFiles) {
-      const rel = `${sub.name}/${file.name}`;
+    for (const file of inspected.directFiles) {
+      const chRel = joinRel(relPath, file.name);
       formats.add(file.format);
       chapters.push({
-        id: stableId([bookId, rel]),
+        id: stableId([bookId, chRel]),
         bookId,
         rootId: root.id,
         rootRealPath,
         title: stripExt(file.name),
-        relativePath: rel,
+        relativePath: chRel,
         sourcePath: file.fullPath,
         format: file.format,
         contentKind: "pages",
@@ -5361,65 +5519,38 @@ async function scanSingleRoot(root) {
         index: 0
       });
     }
-    for (const childDir of level1.subDirs) {
-      const level2 = await inspectDir(childDir.realPath, rootRealPath, visitedInodes);
-      unsupportedCount += level2.unsupportedCount;
-      if (level2.directImages.length > 0) {
-        const rel = `${sub.name}/${childDir.name}`;
-        const maxMtime = Math.max(...level2.directImages.map((i) => i.mtimeMs), childDir.mtimeMs);
-        const totalSize = level2.directImages.reduce((sum, i) => sum + i.size, 0);
-        formats.add("folder");
-        chapters.push({
-          id: stableId([bookId, rel]),
-          bookId,
-          rootId: root.id,
-          rootRealPath,
-          title: childDir.name,
-          relativePath: rel,
-          sourcePath: childDir.realPath,
-          format: "folder",
-          contentKind: "pages",
-          pageCount: level2.directImages.length,
-          sizeBytes: totalSize,
-          mtimeMs: maxMtime,
-          index: 0,
-          coverImagePath: level2.directImages[0]?.fullPath
-        });
-      }
-      for (const nestedFile of level2.directFiles) {
-        const rel = `${sub.name}/${childDir.name}/${nestedFile.name}`;
-        formats.add(nestedFile.format);
-        chapters.push({
-          id: stableId([bookId, rel]),
-          bookId,
-          rootId: root.id,
-          rootRealPath,
-          title: `${childDir.name} / ${stripExt(nestedFile.name)}`,
-          relativePath: rel,
-          sourcePath: nestedFile.fullPath,
-          format: nestedFile.format,
-          contentKind: "pages",
-          pageCount: null,
-          sizeBytes: nestedFile.size,
-          mtimeMs: nestedFile.mtimeMs,
-          index: 0
-        });
-      }
-    }
-    const contentImages = chapters.length > 0 ? level1.directImages.filter((img) => !isCoverFilename(img.name)) : level1.directImages;
-    if (contentImages.length > 0) {
-      const rel = sub.name;
-      const maxMtime = Math.max(...contentImages.map((i) => i.mtimeMs), sub.mtimeMs);
-      const totalSize = contentImages.reduce((sum, i) => sum + i.size, 0);
+    for (const leaf of leafChildren) {
       formats.add("folder");
       chapters.push({
-        id: stableId([bookId, rel]),
+        id: stableId([bookId, leaf.relPath]),
         bookId,
         rootId: root.id,
         rootRealPath,
-        title: chapters.length > 0 ? `${sub.name} (\u6563\u9875)` : sub.name,
-        relativePath: rel,
-        sourcePath: sub.realPath,
+        title: leaf.name,
+        relativePath: leaf.relPath,
+        sourcePath: leaf.realPath,
+        format: "folder",
+        contentKind: "pages",
+        pageCount: leaf.images.length,
+        sizeBytes: leaf.totalSize,
+        mtimeMs: leaf.mtimeMs,
+        index: 0,
+        coverImagePath: leaf.cover?.fullPath
+      });
+    }
+    const contentImages = inspected.directImages.filter((img) => !isCoverFilename(img.name));
+    if (contentImages.length > 0) {
+      const maxMtime = Math.max(...contentImages.map((i) => i.mtimeMs), dirMtimeMs);
+      const totalSize = contentImages.reduce((sum, i) => sum + i.size, 0);
+      formats.add("folder");
+      chapters.push({
+        id: stableId([bookId, relPath]),
+        bookId,
+        rootId: root.id,
+        rootRealPath,
+        title: `${dirName} (\u6563\u9875)`,
+        relativePath: relPath,
+        sourcePath: dirRealPath,
         format: "folder",
         contentKind: "pages",
         pageCount: contentImages.length,
@@ -5429,31 +5560,76 @@ async function scanSingleRoot(root) {
         coverImagePath: contentImages[0]?.fullPath
       });
     }
-    if (chapters.length === 0) continue;
     chapters.sort((a, b) => compareNatural(a.relativePath, b.relativePath));
     chapters.forEach((chapter, idx) => {
       chapter.index = idx;
     });
-    const latestMtime = Math.max(...chapters.map((c) => c.mtimeMs), sub.mtimeMs);
+    const latestMtime = Math.max(...chapters.map((c) => c.mtimeMs), dirMtimeMs);
     const firstChapter = chapters[0];
     const coverFilePath = explicitCover?.fullPath ?? firstChapter.coverImagePath ?? null;
     const coverSig = explicitCover ? `${explicitCover.size}:${Math.round(explicitCover.mtimeMs)}` : `${firstChapter.sizeBytes}:${Math.round(firstChapter.mtimeMs)}`;
-    books.push({
-      id: bookId,
-      rootId: root.id,
-      rootRealPath,
-      kind: "comic",
-      title: sub.name,
-      relativePath: sub.name,
-      sourcePath: sub.realPath,
-      formats: [...formats],
-      chapters,
-      updatedAt: Math.round(latestMtime),
-      coverFilePath,
-      coverSignature: coverSig
-    });
-  }
+    return {
+      kind: "books",
+      books: [
+        {
+          id: bookId,
+          rootId: root.id,
+          rootLabel: root.label,
+          rootRealPath,
+          kind: "comic",
+          title: dirName,
+          relativePath: relPath,
+          folderPath: parentRelOf(relPath),
+          sourcePath: dirRealPath,
+          formats: [...formats],
+          chapters,
+          updatedAt: Math.round(latestMtime),
+          coverFilePath,
+          coverSignature: coverSig
+        }
+      ]
+    };
+  };
+  const rootRes = await walkDir(rootRealPath, root.label || path8.basename(rootRealPath), "", rootStat.mtimeMs, 0);
+  const books = rootRes.kind === "books" ? rootRes.books : [];
   return { books, warnings, unsupportedCount };
+}
+function buildSubdirectories(books) {
+  const map = /* @__PURE__ */ new Map();
+  const bump = (book, dirPath) => {
+    const key = `${book.rootId}:${dirPath}`;
+    let entry = map.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        rootId: book.rootId,
+        rootLabel: book.rootLabel,
+        path: dirPath,
+        bookCount: 0,
+        pdfCount: 0
+      };
+      map.set(key, entry);
+    }
+    entry.bookCount += 1;
+    if (book.formats.includes("pdf")) {
+      entry.pdfCount += 1;
+    }
+  };
+  for (const book of books) {
+    bump(book, "");
+    if (!book.folderPath) continue;
+    const segments = book.folderPath.split("/").filter(Boolean);
+    let prefix = "";
+    for (const seg of segments) {
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      bump(book, prefix);
+    }
+  }
+  return [...map.values()].sort((a, b) => {
+    const rootCmp = compareNatural(a.rootLabel, b.rootLabel);
+    if (rootCmp !== 0) return rootCmp;
+    return compareNatural(a.path, b.path);
+  });
 }
 async function scanLibraryRoots(roots) {
   const books = [];
@@ -5478,6 +5654,7 @@ async function scanLibraryRoots(roots) {
     books,
     booksById,
     chaptersById,
+    subdirectories: buildSubdirectories(books),
     warnings,
     unsupportedCount,
     scannedAt: Date.now()
@@ -5717,7 +5894,7 @@ var MangaStore = class {
 };
 
 // src/service/server.ts
-var SERVICE_VERSION = "0.1.0";
+var SERVICE_VERSION = "0.2.0";
 var MAX_JSON_BODY_BYTES = 64 * 1024;
 var VALID_QUALITIES = /* @__PURE__ */ new Set(["saver", "balanced", "original"]);
 var VALID_MODES = /* @__PURE__ */ new Set(["strip", "paged"]);
@@ -5841,11 +6018,14 @@ function toBookSummary(book, progress, bookPrefs) {
   return {
     id: book.id,
     rootId: book.rootId,
+    rootLabel: book.rootLabel,
     kind: book.kind,
     title: book.title,
     relativePath: book.relativePath,
+    folderPath: book.folderPath,
     formats: book.formats,
     chapterCount: book.chapters.length,
+    chapterTitles: book.chapters.slice(0, 200).map((c) => c.title),
     pageCount: knownPages,
     updatedAt: book.updatedAt,
     hasCover: book.chapters.length > 0 || book.coverFilePath !== null,
@@ -5939,6 +6119,7 @@ function createMangaService(options) {
       roots,
       books,
       recent,
+      subdirectories: scan.subdirectories,
       preferences,
       capabilities: buildCapabilities(tools),
       cacheStats,

@@ -3,10 +3,13 @@ import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  ARCHIVE_EXTENSIONS,
   compareNatural,
   detectImageMime,
+  extLower,
   isImageFilename,
   mimeFromExtension,
+  PDF_EXTENSIONS,
 } from '../shared/mime.ts';
 import type {
   BrowseDirEntry,
@@ -493,12 +496,33 @@ export async function browseDirectory(
     }
     if (!isDir) continue;
     let readable = true;
+    let pdfCount = 0;
+    let archiveCount = 0;
+    let subDirCount = 0;
     try {
       await access(full, fsConstants.R_OK);
+      const children = await readdir(full, { withFileTypes: true }).catch(() => []);
+      for (const ch of children) {
+        if (ch.name.startsWith('.')) continue;
+        if (ch.isDirectory()) {
+          subDirCount += 1;
+        } else {
+          const ext = extLower(ch.name);
+          if (PDF_EXTENSIONS.has(ext)) pdfCount += 1;
+          else if (ARCHIVE_EXTENSIONS.has(ext)) archiveCount += 1;
+        }
+      }
     } catch {
       readable = false;
     }
-    dirs.push({ name: entry.name, path: full, readable });
+    dirs.push({
+      name: entry.name,
+      path: full,
+      readable,
+      pdfCount,
+      archiveCount,
+      subDirCount,
+    });
   }
 
   dirs.sort((a, b) => compareNatural(a.name, b.name));

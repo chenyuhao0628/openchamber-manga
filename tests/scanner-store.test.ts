@@ -82,6 +82,73 @@ test('scanner handles all 4 layouts, natural sort, unsupported counts, and block
   }
 });
 
+test('scanner recursively discovers deep nested PDFs, uppercase .PDF, extensionless PDFs, and mixed category folders', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'manga-deep-pdf-'));
+  const libDir = path.join(dir, 'library');
+  try {
+    const pdfBytes = makePdfBuffer([{ width: 400, height: 600 }]);
+    const imgBytes = makePng(100, 140, 2);
+
+    // Depth 4: Category/Author/DeepSeries/Vol01.PDF & Vol02.pdf
+    await mkdir(path.join(libDir, '日漫', '作者A', '深度作品'), { recursive: true });
+    await writeFile(path.join(libDir, '日漫', '作者A', '深度作品', 'Vol01.PDF'), pdfBytes);
+    await writeFile(path.join(libDir, '日漫', '作者A', '深度作品', 'Vol02.pdf'), pdfBytes);
+
+    // Standalone PDF sitting alongside subdirectories inside category folder (depth 1)
+    await writeFile(path.join(libDir, '日漫', '单本画集.pdf'), pdfBytes);
+
+    // Extensionless PDF matched via %PDF- magic header at depth 3
+    await mkdir(path.join(libDir, '杂项', '未命名目录'), { recursive: true });
+    await writeFile(path.join(libDir, '杂项', '未命名目录', '无后缀漫画PDF'), pdfBytes);
+
+    // Deep nested image chapters (depth 3)
+    await mkdir(path.join(libDir, '日漫', '图像系列', '第1话'), { recursive: true });
+    await mkdir(path.join(libDir, '日漫', '图像系列', '第2话'), { recursive: true });
+    await writeFile(path.join(libDir, '日漫', '图像系列', '第1话', '01.png'), imgBytes);
+    await writeFile(path.join(libDir, '日漫', '图像系列', '第2话', '01.png'), imgBytes);
+
+    const scan = await scanLibraryRoots([
+      { id: 'r1', path: libDir, label: 'AllComics', addedAt: 1 },
+    ]);
+
+    const titles = scan.books.map((b) => b.title);
+    assert.ok(titles.includes('深度作品'), `expected 深度作品 in ${titles.join(', ')}`);
+    assert.ok(titles.includes('单本画集'), `expected 单本画集 in ${titles.join(', ')}`);
+    assert.ok(titles.includes('未命名目录'), `expected 未命名目录 in ${titles.join(', ')}`);
+    assert.ok(titles.includes('图像系列'), `expected 图像系列 in ${titles.join(', ')}`);
+
+    const deepSeries = scan.books.find((b) => b.title === '深度作品')!;
+    assert.equal(deepSeries.folderPath, '日漫/作者A');
+    assert.deepEqual(deepSeries.formats, ['pdf']);
+    assert.equal(deepSeries.chapters.length, 2);
+
+    const standalone = scan.books.find((b) => b.title === '单本画集')!;
+    assert.equal(standalone.folderPath, '日漫');
+    assert.deepEqual(standalone.formats, ['pdf']);
+
+    const extless = scan.books.find((b) => b.title === '未命名目录')!;
+    assert.deepEqual(extless.formats, ['pdf']);
+    assert.equal(extless.chapters[0].title, '无后缀漫画PDF');
+
+    const imgSeries = scan.books.find((b) => b.title === '图像系列')!;
+    assert.equal(imgSeries.folderPath, '日漫');
+    assert.equal(imgSeries.chapters.length, 2);
+
+    // Subdirectory summary aggregates ancestor counts and pdfCount
+    const jpSub = scan.subdirectories.find((s) => s.path === '日漫');
+    assert.ok(jpSub);
+    assert.equal(jpSub.bookCount, 3); // 深度作品 + 单本画集 + 图像系列
+    assert.equal(jpSub.pdfCount, 2);  // 深度作品 + 单本画集
+
+    const authorSub = scan.subdirectories.find((s) => s.path === '日漫/作者A');
+    assert.ok(authorSub);
+    assert.equal(authorSub.bookCount, 1);
+    assert.equal(authorSub.pdfCount, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('MangaStore preserves corrupt JSON files and guards against stale cross-device progress overwrites', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'manga-store-'));
   try {
